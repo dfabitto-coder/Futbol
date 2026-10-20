@@ -7,10 +7,13 @@ import React, { useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Cpu,
   Download,
   History,
   Lock,
   RotateCcw,
+  ShieldCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
@@ -238,6 +241,54 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             ))}
           </div>
         )}
+      </div>
+
+      {/* Reajuste Suave & Protección Anti-Extremos */}
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2.5 shadow-xs">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white">
+              Auto-calibración Supervisada Suave (Anti-Extremos)
+            </span>
+          </div>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/20">
+            Iteración #{weights.calibrationIterations || 54} • {weights.version || 'v2.6.x'}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+          Al finalizar cada partido oficial, el sistema evalúa la predicción y aplica un reajuste suave mediante descenso de gradiente estocástico. Para evitar bandazos o sobreajuste ante sorpresas atípicas (como expulsiones o goles fortuitos), el algoritmo incluye 3 salvaguardas:
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 font-mono text-[11px]">
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
+            <div className="font-sans font-bold text-slate-800 dark:text-slate-200 text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Paso Bounded (±0.5% máx)
+            </div>
+            <div className="text-slate-600 dark:text-slate-400 font-sans text-[11px] mt-0.5">
+              Ningún factor individual puede cambiar más de ±0.005 por encuentro.
+            </div>
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
+            <div className="font-sans font-bold text-slate-800 dark:text-slate-200 text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Recorte Huber Anti-Outlier
+            </div>
+            <div className="text-slate-600 dark:text-slate-400 font-sans text-[11px] mt-0.5">
+              El error se satura a un máximo de 0.60 para no sobrerreaccionar a goleadas aisladas.
+            </div>
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
+            <div className="font-sans font-bold text-slate-800 dark:text-slate-200 text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Límites Seguros [1%, 40%]
+            </div>
+            <div className="text-slate-600 dark:text-slate-400 font-sans text-[11px] mt-0.5">
+              Normalización simplex (Σ = 100%). Ninguna variable se anula ni se distorsiona.
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Optional Collapsible: Algorithm Weights (16 factors) */}

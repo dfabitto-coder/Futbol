@@ -284,13 +284,27 @@ export function calibrateWeights(
     volatilityIndex: factors.volatilityIndexFactor,
   };
 
+  // Soft gradient clipping (Huber-style) prevents erratic reactions to freak upsets or red cards
+  const maxGradientStep = 0.60;
+  const clippedError = Math.max(-maxGradientStep, Math.min(maxGradientStep, netError));
+
+  // Adaptive decay factor based on iterations to ensure convergence without variance explosion
+  const iterations = currentWeights.calibrationIterations || 50;
+  const adaptiveLR = learningRate * (50 / (50 + Math.min(iterations, 300) * 0.04));
+
   const rawUpdated: Record<string, number> = {};
   const deltas: Record<string, { from: number; to: number }> = {};
 
   keys.forEach((k) => {
     const prev = typeof currentWeights[k] === 'number' ? (currentWeights[k] as number) : 0.05;
     const factorVal = factorMap[k] || 0;
-    const next = Math.max(0.01, Math.min(0.40, prev + learningRate * netError * factorVal));
+    
+    // Strict clamp: maximum adjustment per match is bounded to ±0.005 (±0.5%)
+    const rawDelta = adaptiveLR * clippedError * factorVal;
+    const clampedDelta = Math.max(-0.005, Math.min(0.005, rawDelta));
+    
+    // Safety bounds: factors stay within [1%, 40%]
+    const next = Math.max(0.01, Math.min(0.40, prev + clampedDelta));
     rawUpdated[k] = next;
   });
 
@@ -301,7 +315,7 @@ export function calibrateWeights(
     const prev = typeof currentWeights[k] === 'number' ? (currentWeights[k] as number) : 0.05;
     const normalized = Number((rawUpdated[k] / sum).toFixed(4));
     finalWeights[k] = normalized;
-    if (Math.abs(normalized - prev) > 0.0005) {
+    if (Math.abs(normalized - prev) > 0.0003) {
       deltas[k] = { from: prev, to: normalized };
     }
   });

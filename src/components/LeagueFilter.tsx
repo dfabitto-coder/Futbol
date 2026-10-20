@@ -20,6 +20,16 @@ export const LEAGUES_DATA: Array<{ id: LeagueId | 'all'; name: string; flag: str
   { id: 'ita.1', name: 'Serie A', flag: '🇮🇹' },
   { id: 'ger.1', name: 'Bundesliga', flag: '🇩🇪' },
   { id: 'fra.1', name: 'Ligue 1', flag: '🇫🇷' },
+  { id: 'uefa.europa', name: 'Europa League', flag: '🇪🇺' },
+  { id: 'eng.2', name: 'Championship', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿' },
+  { id: 'ned.1', name: 'Eredivisie', flag: '🇳🇱' },
+  { id: 'por.1', name: 'Liga Portugal', flag: '🇵🇹' },
+  { id: 'bra.1', name: 'Brasileirão', flag: '🇧🇷' },
+  { id: 'arg.1', name: 'Liga Argentina', flag: '🇦🇷' },
+  { id: 'mex.1', name: 'Liga MX', flag: '🇲🇽' },
+  { id: 'usa.1', name: 'MLS', flag: '🇺🇸' },
+  { id: 'uefa.conference', name: 'Conference League', flag: '🇪🇺' },
+  { id: 'copa.libertadores', name: 'Libertadores', flag: '🏆' },
 ];
 
 export const LeagueFilter: React.FC<LeagueFilterProps> = ({

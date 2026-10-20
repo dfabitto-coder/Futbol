@@ -3,7 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type LeagueId = 'eng.1' | 'esp.1' | 'uefa.champions' | 'ita.1' | 'ger.1' | 'fra.1';
+export type LeagueId =
+  | 'eng.1'
+  | 'esp.1'
+  | 'uefa.champions'
+  | 'ita.1'
+  | 'ger.1'
+  | 'fra.1'
+  | 'uefa.europa'
+  | 'eng.2'
+  | 'ned.1'
+  | 'por.1'
+  | 'bra.1'
+  | 'arg.1'
+  | 'mex.1'
+  | 'usa.1'
+  | 'uefa.conference'
+  | 'copa.libertadores';
 
 export interface LeagueInfo {
   id: LeagueId;

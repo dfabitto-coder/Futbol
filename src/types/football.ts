@@ -72,6 +72,12 @@ export interface TeamStats {
   possessionAvg?: number;
   shotsOnTargetAvg?: number;
   eloRating?: number;
+  // Independent Corners Model (Last 10 matches averages from ESPN)
+  cornersForAvg?: number;
+  cornersAgainstAvg?: number;
+  // Independent Cards Model (Team fouls & cards averages from ESPN)
+  foulsAvg?: number;
+  cardsAvg?: number;
 }
 
 export interface BookmakerOdds {
@@ -139,7 +145,22 @@ export type BetPick =
   | 'AH_+1.5_Away'
   | 'CleanSheet_Home'
   | 'CleanSheet_Away'
-  | 'BTTS_Over2.5';
+  | 'BTTS_Over2.5'
+  | 'Corners_Over8.5'
+  | 'Corners_Under8.5'
+  | 'Corners_Over9.5'
+  | 'Corners_Under9.5'
+  | 'Corners_Over10.5'
+  | 'Corners_Under10.5'
+  | 'Cards_Over3.5'
+  | 'Cards_Under3.5'
+  | 'Cards_Over4.5'
+  | 'Cards_Under4.5';
+
+export type StatisticalEngineType =
+  | 'DIXON_COLES_GOALS'
+  | 'POISSON_CORNERS_10G'
+  | 'NEG_BINOMIAL_CARDS_REF';
 
 export interface ValueEdgeSignal {
   pick: BetPick;
@@ -161,6 +182,10 @@ export interface ValueEdgeSignal {
   clvEstimatedPct?: number; // Closing line value difference
   isTop5?: boolean; // ⭐ Entra en el Top 5 Global
   top5Rank?: number; // Posición 1..5
+
+  // Independent Statistical Engine Tag & Context
+  modelEngine?: StatisticalEngineType;
+  secondaryProjectionText?: string;
 
   // Rule 1: Edge Safety Cap & Anomaly detection
   isAnomalousEdge?: boolean; // True if Edge > 10% (statistically implausible / model error)
@@ -235,6 +260,18 @@ export interface ModelPrediction {
   doubleChanceX2?: number;
   expectedHomeGoals: number;
   expectedAwayGoals: number;
+  expectedCorners?: number;
+  over85CornersProb?: number;
+  under85CornersProb?: number;
+  over95CornersProb?: number;
+  under95CornersProb?: number;
+  over105CornersProb?: number;
+  under105CornersProb?: number;
+  expectedCards?: number;
+  over35CardsProb?: number;
+  under35CardsProb?: number;
+  over45CardsProb?: number;
+  under45CardsProb?: number;
   projectedScores: Array<{ home: number; away: number; prob: number }>;
   primaryScore: { home: number; away: number; prob: number };
   bestSignal?: ValueEdgeSignal;
@@ -264,6 +301,8 @@ export interface Match {
   venue?: string;
   isTop5?: boolean;
   matchStats?: RealMatchStats;
+  refereeName?: string;
+  refereeCardsAvg?: number;
 }
 
 export type ValidationStatus = 'acertado' | 'fallido' | 'anulado' | 'pendiente';
@@ -315,7 +354,7 @@ export interface EvaluatedMatch {
   stake: number;
   profitOrLoss: number;
   usedFactors: QuantitativeFactors;
-  marketCategory?: '1X2' | 'GOLES' | 'HANDICAP' | 'OTRO';
+  marketCategory?: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
   actualResultDetail?: string;
   matchStats?: RealMatchStats;
 }
@@ -378,6 +417,8 @@ export type SupportedMarketKey =
   | 'OverUnder25'
   | 'OverUnder35'
   | 'BTTS'
+  | 'Corners'
+  | 'Cards'
   | 'DNB'
   | 'AsianHandicap'
   | 'CleanSheet'

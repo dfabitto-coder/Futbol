@@ -50,14 +50,18 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     }
   };
 
-  // RULE 2: Dixon-Coles strictly supports Goals & 1X2 outcomes:
-  // 1X2, Over/Under de goles, Ambos Marcan (BTTS), and Hándicap Asiático de goles.
+  // TAREA 1: 3 Independent Statistical Modules:
+  // - GOLES (1X2, O/U, BTTS, AH): Dixon-Coles & Poisson Matrix
+  // - CÓRNERS (O/U 8.5, 9.5, 10.5): Poisson Distribution from last 10 ESPN matches For/Against averages
+  // - TARJETAS (O/U 3.5, 4.5): Negative Binomial from Assigned Referee cards avg + Team fouls
   const isCoreMarket = (pick: string): boolean => {
     return (
       ['1', 'X', '2'].includes(pick) ||
       ['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(pick) ||
       ['BTTS_Yes', 'BTTS_No'].includes(pick) ||
-      ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick)
+      ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick) ||
+      pick.startsWith('Corners_') ||
+      pick.startsWith('Cards_')
     );
   };
 
@@ -74,11 +78,13 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
       // RULE 1: STRICT SAFETY CAP - Ignore any bet where calculated Edge exceeds +10.0%
       if (sig.isAnomalousEdge || sig.edgePct > 10.0) return;
 
-      // Filter by selected core market tab
+      // Filter by selected market category tab
       if (selectedMarketCategory !== 'all') {
         if (selectedMarketCategory === '1X2' && !['1', 'X', '2'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'OU25' && !['Over2.5', 'Under2.5', 'Over1.5', 'Under1.5', 'Over3.5', 'Under3.5'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'BTTS' && !['BTTS_Yes', 'BTTS_No'].includes(sig.pick)) return;
+        if (selectedMarketCategory === 'CORNERS' && !sig.pick.startsWith('Corners_')) return;
+        if (selectedMarketCategory === 'CARDS' && !sig.pick.startsWith('Cards_')) return;
         if (selectedMarketCategory === 'AH' && !['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(sig.pick)) return;
       }
 
@@ -164,15 +170,17 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
         </div>
       </div>
 
-      {/* 4 Core Market Filters & Monte Carlo Button */}
+      {/* Multi-Engine Market Filters & Monte Carlo Button */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {[
-            { id: 'all', label: 'Todos (4 Mercados)' },
-            { id: '1X2', label: '1X2' },
-            { id: 'OU25', label: 'Over / Under Goles' },
-            { id: 'BTTS', label: 'Ambos Marcan' },
-            { id: 'AH', label: 'Hándicap Asiático' },
+            { id: 'all', label: 'Todos los Mercados' },
+            { id: '1X2', label: '⚽ 1X2 (Dixon-Coles)' },
+            { id: 'OU25', label: '⚽ Goles O/U (Dixon-Coles)' },
+            { id: 'BTTS', label: '⚽ Ambos Marcan' },
+            { id: 'CORNERS', label: '🚩 Córners (Poisson 10P)' },
+            { id: 'CARDS', label: '🟨 Tarjetas (Binomial Neg.)' },
+            { id: 'AH', label: '⚖️ Hándicap Asiático' },
           ].map((cat) => (
             <button
               key={cat.id}
@@ -333,16 +341,22 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                   </div>
                 </div>
 
-                {/* xG Projections & Calibrated Context */}
-                <div className="flex items-center justify-between text-[11px] px-1 text-slate-500 dark:text-slate-400 font-mono">
-                  <div>
-                    xG Calibrado: <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedHome?.toFixed(2) || match.prediction.expectedHomeGoals.toFixed(2)}</span> vs{' '}
-                    <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedAway?.toFixed(2) || match.prediction.expectedAwayGoals.toFixed(2)}</span>
+                {/* Statistical Engine Projection Context (Dixon-Coles vs Poisson Corners vs NegBinomial Cards) */}
+                {sig.secondaryProjectionText ? (
+                  <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800/70 text-slate-600 dark:text-slate-300 font-mono">
+                    {sig.secondaryProjectionText}
                   </div>
-                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">
-                    {sig.fatigueImpactText || 'Condición física óptima'}
+                ) : (
+                  <div className="flex items-center justify-between text-[11px] px-1 text-slate-500 dark:text-slate-400 font-mono">
+                    <div>
+                      Dixon-Coles xG: <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedHome?.toFixed(2) || match.prediction.expectedHomeGoals.toFixed(2)}</span> vs{' '}
+                      <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedAway?.toFixed(2) || match.prediction.expectedAwayGoals.toFixed(2)}</span>
+                    </div>
+                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">
+                      {sig.fatigueImpactText || 'Condición física óptima'}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Rule 4: Lineup & Injury Warning inside pick card */}
                 {currentObjective === 'VALUE' && (

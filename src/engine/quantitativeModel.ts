@@ -13,6 +13,8 @@ import {
   TeamStats,
 } from '../types/football';
 import { calculateDixonColes, DixonColesResult } from './dixonColes';
+import { calculateCornersPoissonModel, CornersModelProjection } from './cornersModel';
+import { calculateCardsNegativeBinomialModel, CardsModelProjection } from './cardsModel';
 
 export const CURRENT_MODEL_VERSION = 'v2.6.4-supervisado';
 
@@ -207,41 +209,41 @@ export function calculatePoissonTail(mean: number, threshold: number): number {
 export function runModelInference(
   home: TeamStats,
   away: TeamStats,
-  weights: ModelWeights = DEFAULT_MODEL_WEIGHTS
+  weights: ModelWeights = DEFAULT_MODEL_WEIGHTS,
+  refereeInfo?: { name?: string; cardsAvg?: number }
 ): {
   dixonColes: DixonColesResult;
+  cornersModel: CornersModelProjection;
+  cardsModel: CardsModelProjection;
   factors: QuantitativeFactors;
   lambda: number;
   mu: number;
   expectedCorners: number;
+  over85CornersProb: number;
+  under85CornersProb: number;
   over95CornersProb: number;
   under95CornersProb: number;
+  over105CornersProb: number;
+  under105CornersProb: number;
   expectedCards: number;
   over35CardsProb: number;
   under35CardsProb: number;
+  over45CardsProb: number;
+  under45CardsProb: number;
   topDrivers: Array<{ factorName: string; impact: string; weight: number }>;
   confidenceInterval: { minProb: number; maxProb: number };
 } {
+  // 1. GOLES (1X2, O/U, BTTS): Dixon-Coles Bivariate Poisson Matrix
   const factors = computeQuantitativeFactors(home, away);
   const { lambda, mu } = calculateExpectedGoals(factors, weights);
   const dixonColes = calculateDixonColes(lambda, mu, -0.11);
   const topDrivers = computeTopDrivers(factors, weights);
 
-  // Projected Corners (driven by attacking rhythm, wing play, shot efficiency)
-  const expectedCorners = Math.max(
-    6.0,
-    Math.min(14.5, Number((9.5 + factors.possessionShotEfficiency * 1.6 + factors.volatilityIndexFactor * 0.9).toFixed(1)))
-  );
-  const over95CornersProb = calculatePoissonTail(expectedCorners, 10);
-  const under95CornersProb = Number((1 - over95CornersProb).toFixed(3));
+  // 2. CÓRNERS: Independent Poisson distribution from last 10 matches For/Against averages (ESPN)
+  const cornersModel = calculateCornersPoissonModel(home, away);
 
-  // Projected Cards (driven by competitive tension, disciplinary context, key absences)
-  const expectedCards = Math.max(
-    2.0,
-    Math.min(8.0, Number((4.1 + Math.abs(factors.competitiveContext) * 1.8 + Math.abs(factors.keyAbsencePenalty) * 1.2).toFixed(1)))
-  );
-  const over35CardsProb = calculatePoissonTail(expectedCards, 4);
-  const under35CardsProb = Number((1 - over35CardsProb).toFixed(3));
+  // 3. TARJETAS: Independent Negative Binomial distribution from Referee Cards Avg + Teams Fouls
+  const cardsModel = calculateCardsNegativeBinomialModel(home, away, refereeInfo);
 
   // Confidence interval (+/- 3.5% uncertainty range)
   const maxP = Math.max(dixonColes.homeProb, dixonColes.awayProb, dixonColes.drawProb);
@@ -252,15 +254,23 @@ export function runModelInference(
 
   return {
     dixonColes,
+    cornersModel,
+    cardsModel,
     factors,
     lambda,
     mu,
-    expectedCorners,
-    over95CornersProb,
-    under95CornersProb,
-    expectedCards,
-    over35CardsProb,
-    under35CardsProb,
+    expectedCorners: cornersModel.expectedTotalCorners,
+    over85CornersProb: cornersModel.over85Prob,
+    under85CornersProb: cornersModel.under85Prob,
+    over95CornersProb: cornersModel.over95Prob,
+    under95CornersProb: cornersModel.under95Prob,
+    over105CornersProb: cornersModel.over105Prob,
+    under105CornersProb: cornersModel.under105Prob,
+    expectedCards: cardsModel.expectedTotalCards,
+    over35CardsProb: cardsModel.over35CardsProb,
+    under35CardsProb: cardsModel.under35CardsProb,
+    over45CardsProb: cardsModel.over45CardsProb,
+    under45CardsProb: cardsModel.under45CardsProb,
     topDrivers,
     confidenceInterval,
   };

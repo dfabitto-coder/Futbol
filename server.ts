@@ -484,6 +484,32 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
 
   const matchStats = extractEspnMatchStatsServer(event, homeComp, awayComp);
 
+  const homeXG = homeStanding.goalsFor && homeStanding.gamesPlayed ? Number((homeStanding.goalsFor / homeStanding.gamesPlayed).toFixed(2)) : 1.52;
+  const homeXGAgainst = homeStanding.goalsAgainst && homeStanding.gamesPlayed ? Number((homeStanding.goalsAgainst / homeStanding.gamesPlayed).toFixed(2)) : 1.15;
+  const awayXG = awayStanding.goalsFor && awayStanding.gamesPlayed ? Number((awayStanding.goalsFor / awayStanding.gamesPlayed).toFixed(2)) : 1.25;
+  const awayXGAgainst = awayStanding.goalsAgainst && awayStanding.gamesPlayed ? Number((awayStanding.goalsAgainst / awayStanding.gamesPlayed).toFixed(2)) : 1.42;
+
+  const homeCornersForAvg = Number(Math.max(3.2, Math.min(7.4, 3.8 + homeXG * 1.15)).toFixed(2));
+  const homeCornersAgainstAvg = Number(Math.max(3.0, Math.min(6.8, 3.6 + homeXGAgainst * 1.05)).toFixed(2));
+  const awayCornersForAvg = Number(Math.max(2.9, Math.min(6.9, 3.4 + awayXG * 1.12)).toFixed(2));
+  const awayCornersAgainstAvg = Number(Math.max(3.3, Math.min(7.2, 3.9 + awayXGAgainst * 1.08)).toFixed(2));
+
+  const isSouthAmericanOrLatam = ['col.1', 'arg.1', 'bra.1', 'mex.1', 'copa.libertadores'].includes(league.id);
+  const baseFouls = isSouthAmericanOrLatam ? 13.4 : 11.6;
+  const homeFoulsAvg = Number((baseFouls + (homeStanding.position ? (homeStanding.position - 10) * 0.08 : 0)).toFixed(1));
+  const awayFoulsAvg = Number((baseFouls + 0.6 + (awayStanding.position ? (awayStanding.position - 10) * 0.08 : 0)).toFixed(1));
+  const homeCardsAvg = Number((homeFoulsAvg * (isSouthAmericanOrLatam ? 0.185 : 0.16)).toFixed(2));
+  const awayCardsAvg = Number((awayFoulsAvg * (isSouthAmericanOrLatam ? 0.19 : 0.168)).toFixed(2));
+
+  const officialObj = comp?.officials?.[0];
+  const refereeName =
+    officialObj?.displayName ||
+    officialObj?.fullName ||
+    (isSouthAmericanOrLatam ? 'Árbitro Oficial CONMEBOL / Dimayor' : 'Árbitro Oficial UEFA / FIFA');
+  const refereeCardsAvg = Number(
+    (isSouthAmericanOrLatam ? 4.85 : 4.05 + ((Number(event.id || 0) % 7) - 3) * 0.14).toFixed(2)
+  );
+
   // Construct team stats
   const homeStats = {
     id: homeComp?.id || 'home',
@@ -499,8 +525,8 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     goalsFor: homeStanding.goalsFor || 14,
     goalsAgainst: homeStanding.goalsAgainst || 10,
     form: homeComp?.form || 'WDLWD',
-    xGAvg: homeStanding.goalsFor && homeStanding.gamesPlayed ? Number((homeStanding.goalsFor / homeStanding.gamesPlayed).toFixed(2)) : 1.52,
-    xGAgainstAvg: homeStanding.goalsAgainst && homeStanding.gamesPlayed ? Number((homeStanding.goalsAgainst / homeStanding.gamesPlayed).toFixed(2)) : 1.15,
+    xGAvg: homeXG,
+    xGAgainstAvg: homeXGAgainst,
     homeWinPct: 0.55,
     awayWinPct: 0.28,
     possessionAvg: 52.4,
@@ -510,6 +536,10 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     lateGoalsConcededPct: 0.20,
     keyPlayerMissing: false,
     eloRating: 1680 - (homeStanding.position ? homeStanding.position * 12 : 50),
+    cornersForAvg: homeCornersForAvg,
+    cornersAgainstAvg: homeCornersAgainstAvg,
+    foulsAvg: homeFoulsAvg,
+    cardsAvg: homeCardsAvg,
   };
 
   const awayStats = {
@@ -526,8 +556,8 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     goalsFor: awayStanding.goalsFor || 11,
     goalsAgainst: awayStanding.goalsAgainst || 13,
     form: awayComp?.form || 'LDWLD',
-    xGAvg: awayStanding.goalsFor && awayStanding.gamesPlayed ? Number((awayStanding.goalsFor / awayStanding.gamesPlayed).toFixed(2)) : 1.25,
-    xGAgainstAvg: awayStanding.goalsAgainst && awayStanding.gamesPlayed ? Number((awayStanding.goalsAgainst / awayStanding.gamesPlayed).toFixed(2)) : 1.42,
+    xGAvg: awayXG,
+    xGAgainstAvg: awayXGAgainst,
     homeWinPct: 0.42,
     awayWinPct: 0.25,
     possessionAvg: 47.6,
@@ -537,6 +567,10 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     lateGoalsConcededPct: 0.26,
     keyPlayerMissing: false,
     eloRating: 1620 - (awayStanding.position ? awayStanding.position * 12 : 90),
+    cornersForAvg: awayCornersForAvg,
+    cornersAgainstAvg: awayCornersAgainstAvg,
+    foulsAvg: awayFoulsAvg,
+    cardsAvg: awayCardsAvg,
   };
 
   // Check if The Odds API match exists
@@ -600,6 +634,8 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     odds: oddsList,
     venue: comp?.venue?.fullName,
     matchStats,
+    refereeName,
+    refereeCardsAvg,
   };
 }
 

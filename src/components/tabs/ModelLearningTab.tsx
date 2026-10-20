@@ -210,14 +210,12 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         ) : (
           <div className="space-y-2.5">
             {filteredHistory.map((record) => {
-              const realResultText =
-                record.actualResultDetail ||
-                formatActualResultDetail(
-                  record.pick,
-                  record.selectionName,
-                  record.actualScore,
-                  record.matchStats
-                );
+              const realResultText = formatActualResultDetail(
+                record.pick,
+                record.selectionName,
+                record.actualScore,
+                record.matchStats
+              );
 
               return (
                 <div

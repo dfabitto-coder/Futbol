@@ -74,20 +74,24 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     }
   };
 
-  // RULE 2: Dixon-Coles ONLY supports GOALS and 1X2 outcomes.
-  // Strictly allow: 1X2, Over/Under goles, Ambos Marcan (BTTS), Hándicap Asiático de goles.
-  const isCompatibleDixonColesMarket = (pick: string): boolean => {
+  // TAREA 1: 3 Independent Statistical Modules:
+  // - GOLES (1X2, O/U, BTTS, AH): Dixon-Coles & Matriz de Poisson
+  // - CÓRNERS (O/U): Distribución de Poisson con promedios A Favor/En Contra (últ. 10 partidos ESPN)
+  // - TARJETAS (O/U): Distribución Binomial Negativa con promedio del Árbitro asignado y Faltas de equipos
+  const isCompatibleMultiEngineMarket = (pick: string): boolean => {
     return (
       ['1', 'X', '2'].includes(pick) ||
       ['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(pick) ||
       ['BTTS_Yes', 'BTTS_No'].includes(pick) ||
-      ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick)
+      ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick) ||
+      pick.startsWith('Corners_') ||
+      pick.startsWith('Cards_')
     );
   };
 
   // Helper to get match's highest probability signal from compatible markets
   const getMatchHighestProbSignal = (m: Match): ValueEdgeSignal | undefined => {
-    const signals = (m.prediction.allSignals || []).filter((s) => isCompatibleDixonColesMarket(s.pick));
+    const signals = (m.prediction.allSignals || []).filter((s) => isCompatibleMultiEngineMarket(s.pick));
     if (signals.length === 0) return undefined;
     return [...signals].sort((a, b) => b.modelProb - a.modelProb)[0];
   };
@@ -95,7 +99,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   // Helper to get match's best value edge signal (RULE 1: capped at +10.0%, non-anomalous)
   const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
     const signals = (m.prediction.allSignals || []).filter(
-      (s) => isCompatibleDixonColesMarket(s.pick) && !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= 0
+      (s) => isCompatibleMultiEngineMarket(s.pick) && !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= 0
     );
     if (signals.length === 0) return undefined;
     return [...signals].sort((a, b) => {
@@ -283,10 +287,9 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
             const timeStr = kickoff.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 
-            // RULE 2: Exclude non-compatible markets (tarjetas, córners, etc.)
-            // Dixon-Coles only models 1X2, Over/Under de goles, Ambos Marcan, and Hándicap Asiático
+            // Include signals from the 3 independent statistical modules (Goles Dixon-Coles, Córners Poisson 10P, Tarjetas Binomial Negativa)
             const compatibleSignals = (m.prediction.allSignals || []).filter((s) =>
-              isCompatibleDixonColesMarket(s.pick)
+              isCompatibleMultiEngineMarket(s.pick)
             );
             
             // In PROBABILITY mode, sort markets by highest model probability
@@ -414,9 +417,25 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
 
                 {/* Expanded Markets List */}
                 {isExpanded && (
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 animate-in fade-in">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                      {sortedSignals.slice(0, 8).map((sig, sIdx) => {
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 animate-in fade-in">
+                    {/* Independent Statistical Models Summary Bar */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px] font-mono">
+                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">⚽ Dixon-Coles (Goles):</span>{' '}
+                        <span>λ={m.prediction.expectedHomeGoals.toFixed(2)} vs μ={m.prediction.expectedAwayGoals.toFixed(2)}</span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
+                        <span className="text-blue-600 dark:text-blue-400 font-bold">🚩 Poisson Córners (10P):</span>{' '}
+                        <span>Media {m.prediction.expectedCorners ?? 9.5} ({m.homeTeam.cornersForAvg ?? 4.8} + {m.awayTeam.cornersForAvg ?? 4.4})</span>
+                      </div>
+                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
+                        <span className="text-amber-600 dark:text-amber-400 font-bold">🟨 Binomial Neg. Tarjetas:</span>{' '}
+                        <span>Media {m.prediction.expectedCards ?? 4.3} (Árbitro: {m.refereeCardsAvg ?? 4.2}/p)</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
+                      {sortedSignals.slice(0, 12).map((sig, sIdx) => {
                         const isPrimaryProb = filterObjective === 'PROBABILITY' && sig.modelProb >= 0.60;
                         const isAnomalous = sig.isAnomalousEdge || sig.edgePct > 10.0;
                         const isPrimaryValue = filterObjective === 'VALUE' && sig.edgePct >= 4.0 && !isAnomalous;

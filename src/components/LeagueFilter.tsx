@@ -14,6 +14,7 @@ interface LeagueFilterProps {
 
 export const LEAGUES_DATA: Array<{ id: LeagueId | 'all'; name: string; flag: string }> = [
   { id: 'all', name: 'Todas las Ligas', flag: '🌍' },
+  { id: 'col.1', name: 'Liga BetPlay', flag: '🇨🇴' },
   { id: 'eng.1', name: 'Premier League', flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿' },
   { id: 'esp.1', name: 'LaLiga', flag: '🇪🇸' },
   { id: 'uefa.champions', name: 'Champions League', flag: '🇪🇺' },

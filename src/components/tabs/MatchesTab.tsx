@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   ChevronDown,
   ChevronUp,
@@ -15,6 +16,32 @@ import {
 } from 'lucide-react';
 import { FilterObjective, LeagueId, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { LEAGUES_DATA } from '../LeagueFilter';
+import { useCurrency } from '../../context/CurrencyContext';
+
+export function isMatchCurrentlyLive(m: Match): boolean {
+  if (m.status === 'finished' || m.status === 'postponed' || m.status === 'cancelled') {
+    return false;
+  }
+  if (m.status === 'live') return true;
+
+  const disp = (m.statusDisplay || '').toUpperCase().trim();
+  const clk = (m.clock || '').toUpperCase().trim();
+  const liveTokens = ['IN', 'LIVE', '1H', '2H', 'HT', 'ET', 'PEN', 'EN JUEGO', 'EN VIVO', 'ENTRETIEMPO', 'FIRST HALF', 'SECOND HALF'];
+  if (liveTokens.includes(disp) || liveTokens.includes(clk)) return true;
+  if (/^\d+(\+\d+)?'$/.test(disp) || /^\d+(\+\d+)?'$/.test(clk)) return true;
+
+  // Timezone-safe active playing window check: if kickoff has passed within last 115 minutes and not finished
+  if (m.date) {
+    const kickoffMs = new Date(m.date).getTime();
+    const nowMs = Date.now();
+    const elapsedMinutes = (nowMs - kickoffMs) / (1000 * 60);
+    if (elapsedMinutes >= 0 && elapsedMinutes <= 115) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 interface MatchesTabProps {
   matches: Match[];
@@ -33,6 +60,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   activeProfile,
   onUpdateProfileObjective,
 }) => {
+  const { formatCurrency } = useCurrency();
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'SCHEDULED' | 'FINISHED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
@@ -46,23 +74,43 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     }
   };
 
-  // Helper to get match's highest probability signal
+  // RULE 2: Dixon-Coles ONLY supports GOALS and 1X2 outcomes.
+  // Strictly allow: 1X2, Over/Under goles, Ambos Marcan (BTTS), Hándicap Asiático de goles.
+  const isCompatibleDixonColesMarket = (pick: string): boolean => {
+    return (
+      ['1', 'X', '2'].includes(pick) ||
+      ['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(pick) ||
+      ['BTTS_Yes', 'BTTS_No'].includes(pick) ||
+      ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick)
+    );
+  };
+
+  // Helper to get match's highest probability signal from compatible markets
   const getMatchHighestProbSignal = (m: Match): ValueEdgeSignal | undefined => {
-    const signals = m.prediction.allSignals || [];
-    if (signals.length === 0) return m.prediction.bestSignal;
+    const signals = (m.prediction.allSignals || []).filter((s) => isCompatibleDixonColesMarket(s.pick));
+    if (signals.length === 0) return undefined;
     return [...signals].sort((a, b) => b.modelProb - a.modelProb)[0];
   };
 
-  // Helper to get match's best value edge signal
+  // Helper to get match's best value edge signal (RULE 1: capped at +10.0%, non-anomalous)
   const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
-    return m.prediction.bestSignal;
+    const signals = (m.prediction.allSignals || []).filter(
+      (s) => isCompatibleDixonColesMarket(s.pick) && !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= 0
+    );
+    if (signals.length === 0) return undefined;
+    return [...signals].sort((a, b) => {
+      if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
+      if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
+      return b.edgePct - a.edgePct;
+    })[0];
   };
 
   // Filter matches
   const filtered = matches.filter((m) => {
+    const liveNow = isMatchCurrentlyLive(m);
     if (selectedLeague !== 'all' && m.leagueId !== selectedLeague) return false;
-    if (statusFilter === 'LIVE' && m.status !== 'live') return false;
-    if (statusFilter === 'SCHEDULED' && m.status !== 'scheduled') return false;
+    if (statusFilter === 'LIVE' && !liveNow) return false;
+    if (statusFilter === 'SCHEDULED' && (m.status !== 'scheduled' || liveNow)) return false;
     if (statusFilter === 'FINISHED' && m.status !== 'finished') return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -76,7 +124,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   });
 
   // Sort matches based on selected objective:
-  // VALUE -> Highest Edge % first
+  // VALUE -> Highest Edge % first (strictly capped <= 10.0%)
   // PROBABILITY -> Highest Model Win Probability % first
   filtered.sort((a, b) => {
     if (filterObjective === 'PROBABILITY') {
@@ -90,7 +138,8 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     }
   });
 
-  const countLive = matches.filter((m) => m.status === 'live').length;
+  const countLive = matches.filter((m) => isMatchCurrentlyLive(m)).length;
+  const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Bogota';
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
@@ -189,31 +238,67 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
         </div>
       </div>
 
+      {/* Rule 4: Mandatory Lineup & Injury Alert Banner for Value Betting */}
+      {filterObjective === 'VALUE' && (
+        <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-medium">
+          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+          <span><strong>Alerta:</strong> El modelo no tiene en cuenta lesiones ni alineaciones.</span>
+          <span className="ml-auto text-[11px] text-amber-600/80 dark:text-amber-400/80 hidden sm:inline">🛡️ Cap de seguridad +10% activo</span>
+        </div>
+      )}
+
       {/* Match List */}
       {isLoading ? (
         <div className="py-16 text-center text-slate-500 dark:text-slate-400 text-sm">
-          Cargando partidos de ligas oficiales...
+          Cargando partidos de ligas oficiales para la fecha de hoy...
         </div>
       ) : filtered.length === 0 ? (
-        <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-slate-500 dark:text-slate-400">
-          No hay partidos que coincidan con los filtros seleccionados.
+        <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-slate-500 dark:text-slate-400 space-y-2">
+          <p className="font-semibold text-slate-700 dark:text-slate-300">
+            {statusFilter === 'LIVE'
+              ? 'No hay partidos en juego en este preciso minuto.'
+              : 'No hay partidos programados para la fecha de hoy en esta competición.'}
+          </p>
+          <p className="text-xs text-slate-400">
+            {statusFilter === 'LIVE'
+              ? `Zona horaria sincronizada (${userTimeZone}). Puedes ver los próximos partidos de hoy cambiando al filtro «Próximos» o «Todos».`
+              : 'Selecciona «Todas las Ligas» o consulta las competiciones con jornada activa hoy (como Liga BetPlay, Champions League o Liga MX).'}
+          </p>
+          {statusFilter === 'LIVE' && matches.some((m) => m.status === 'scheduled') && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('SCHEDULED')}
+              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold cursor-pointer hover:bg-emerald-500/25 transition"
+            >
+              <span>Ver próximos partidos de hoy ({matches.filter((m) => m.status === 'scheduled').length})</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-2.5">
           {filtered.map((m) => {
             const isExpanded = expandedMatchId === m.id;
+            const isLive = isMatchCurrentlyLive(m);
             const kickoff = new Date(m.date);
             const timeStr = kickoff.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 
-            const signals = m.prediction.allSignals || [];
+            // RULE 2: Exclude non-compatible markets (tarjetas, córners, etc.)
+            // Dixon-Coles only models 1X2, Over/Under de goles, Ambos Marcan, and Hándicap Asiático
+            const compatibleSignals = (m.prediction.allSignals || []).filter((s) =>
+              isCompatibleDixonColesMarket(s.pick)
+            );
             
             // In PROBABILITY mode, sort markets by highest model probability
-            // In VALUE mode, sort markets by highest edgePct
-            const sortedSignals = [...signals].sort((a, b) => {
+            // In VALUE mode, sort markets by highest edgePct with anomaly cap
+            const sortedSignals = [...compatibleSignals].sort((a, b) => {
               if (filterObjective === 'PROBABILITY') {
                 return b.modelProb - a.modelProb;
               }
+              const aAnom = a.isAnomalousEdge || a.edgePct > 10.0;
+              const bAnom = b.isAnomalousEdge || b.edgePct > 10.0;
+              if (!aAnom && bAnom) return -1;
+              if (aAnom && !bAnom) return 1;
               return b.edgePct - a.edgePct;
             });
 
@@ -235,10 +320,10 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                   </div>
 
                   <div className="font-mono text-[11px]">
-                    {m.status === 'live' ? (
+                    {isLive ? (
                       <span className="px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold flex items-center gap-1.5 border border-rose-200 dark:border-rose-500/30">
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping" />
-                        {m.clock || 'EN DIRECTO'}
+                        {m.clock || m.statusDisplay || 'EN DIRECTO'}
                       </span>
                     ) : m.status === 'finished' ? (
                       <span className="text-slate-500 dark:text-slate-400 font-medium">Finalizado</span>
@@ -262,7 +347,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
 
                   {/* Score or VS */}
                   <div className="font-mono px-2 text-center shrink-0">
-                    {m.status === 'live' || m.status === 'finished' ? (
+                    {isLive || m.status === 'finished' ? (
                       <span className="font-bold text-sm text-slate-900 dark:text-white px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                         {m.homeScore ?? 0} - {m.awayScore ?? 0}
                       </span>
@@ -285,7 +370,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                 {/* Best Pick summary & toggle based on objective */}
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-xs">
                   {topSignal ? (
-                    <div className="flex items-center gap-2 min-w-0 font-mono">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 font-mono">
                       <span className="text-slate-400 text-[11px] font-sans hidden sm:inline">
                         {filterObjective === 'PROBABILITY' ? '🎯 Mayor Probabilidad:' : '💎 Mejor Valor:'}
                       </span>
@@ -301,9 +386,21 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                           +{topSignal.edgePct.toFixed(1)}% edge
                         </span>
                       )}
+
+                      {topSignal.recommendedStake > 0 && (
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+                          Stake: {formatCurrency(topSignal.recommendedStake)}
+                        </span>
+                      )}
+
+                      {filterObjective === 'VALUE' && (
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400 hidden lg:inline ml-1 font-sans">
+                          (Sin alineaciones)
+                        </span>
+                      )}
                     </div>
                   ) : (
-                    <span className="text-slate-400 text-xs">Sin pronóstico destacado</span>
+                    <span className="text-slate-400 text-xs">Sin pronóstico destacado dentro del límite de seguridad</span>
                   )}
 
                   <button
@@ -321,19 +418,25 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
                       {sortedSignals.slice(0, 8).map((sig, sIdx) => {
                         const isPrimaryProb = filterObjective === 'PROBABILITY' && sig.modelProb >= 0.60;
-                        const isPrimaryValue = filterObjective === 'VALUE' && sig.edgePct >= 4.0;
+                        const isAnomalous = sig.isAnomalousEdge || sig.edgePct > 10.0;
+                        const isPrimaryValue = filterObjective === 'VALUE' && sig.edgePct >= 4.0 && !isAnomalous;
                         
                         return (
                           <div
                             key={`${sig.pick}_${sIdx}`}
                             className={`p-2 rounded-lg flex items-center justify-between text-xs ${
-                              isPrimaryProb || isPrimaryValue
+                              isAnomalous
+                                ? 'bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-500/30'
+                                : isPrimaryProb || isPrimaryValue
                                 ? 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-500/30'
                                 : 'bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/60'
                             }`}
                           >
                             <div className="min-w-0 pr-2">
-                              <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{sig.selectionName}</div>
+                              <div className="font-semibold text-slate-800 dark:text-slate-200 truncate flex items-center gap-1">
+                                {isAnomalous && <span title="Edge anómalo superior a +10%">🚩</span>}
+                                <span>{sig.selectionName}</span>
+                              </div>
                               <div className="text-[10px] text-slate-500">{sig.marketName}</div>
                             </div>
 
@@ -343,6 +446,10 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                               {filterObjective === 'PROBABILITY' ? (
                                 <span className={`font-bold ${sig.modelProb >= 0.60 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
                                   {(sig.modelProb * 100).toFixed(0)}%
+                                </span>
+                              ) : isAnomalous ? (
+                                <span className="text-rose-600 dark:text-rose-400 font-bold text-[10px] px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/30 border border-rose-300 dark:border-rose-800">
+                                  🚩 +{sig.edgePct.toFixed(1)}% (Descartado)
                                 </span>
                               ) : (
                                 <span className={sig.edgePct > 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-slate-400'}>

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { runMonteCarloSimulation } from '../engine/monteCarloSimulator';
 import { BankrollSettings, ValueEdgeSignal } from '../types/football';
+import { useCurrency } from '../context/CurrencyContext';
 
 interface MonteCarloModalProps {
   isOpen: boolean;
@@ -38,6 +39,7 @@ export const MonteCarloModal: React.FC<MonteCarloModalProps> = ({
   bankroll,
   onApplyDynamicKelly,
 }) => {
+  const { formatCurrency } = useCurrency();
   const [totalBets, setTotalBets] = useState<number>(100);
   const [iterations] = useState<number>(5000);
   const [appliedNotification, setAppliedNotification] = useState<boolean>(false);
@@ -137,8 +139,8 @@ export const MonteCarloModal: React.FC<MonteCarloModalProps> = ({
           {/* Median Final Bankroll */}
           <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shadow-xs">
             <span className="text-[11px] text-slate-500 dark:text-slate-400 block font-medium">Banca Mediana (p50)</span>
-            <span className="text-base sm:text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 mt-1 block">
-              {result.medianFinalBankroll} {bankroll.currency}
+            <span className="text-base sm:text-lg font-mono font-black text-emerald-600 dark:text-emerald-400 mt-1 block truncate">
+              {formatCurrency(result.medianFinalBankroll)}
             </span>
             <span className="text-[10px] text-slate-500 font-mono">
               {result.medianFinalBankroll >= bankroll.totalBankroll ? '+' : ''}
@@ -150,7 +152,7 @@ export const MonteCarloModal: React.FC<MonteCarloModalProps> = ({
           <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shadow-xs">
             <span className="text-[11px] text-slate-500 dark:text-slate-400 block font-medium">Rango p10 - p90</span>
             <span className="text-xs sm:text-sm font-mono font-bold text-slate-800 dark:text-slate-200 mt-1 block truncate">
-              {result.p10Bankroll} - {result.p90Bankroll} {bankroll.currency}
+              {formatCurrency(result.p10Bankroll)} - {formatCurrency(result.p90Bankroll)}
             </span>
             <span className="text-[10px] text-slate-500">80% intervalo de confianza</span>
           </div>
@@ -183,7 +185,7 @@ export const MonteCarloModal: React.FC<MonteCarloModalProps> = ({
               6 Trayectorias Simuladas (Evolución de Banca):
             </span>
             <span className="font-mono text-[11px]">
-              Banca Inicial: {bankroll.totalBankroll} {bankroll.currency}
+              Banca Inicial: {formatCurrency(bankroll.totalBankroll)}
             </span>
           </div>
 
@@ -226,7 +228,7 @@ export const MonteCarloModal: React.FC<MonteCarloModalProps> = ({
           </div>
           <div className="flex items-center justify-between text-[10px] text-slate-500">
             <span>Apuesta 1</span>
-            <span>Línea discontinua: Banca Inicial ({bankroll.totalBankroll} {bankroll.currency})</span>
+            <span>Línea discontinua: Banca Inicial ({formatCurrency(bankroll.totalBankroll)})</span>
             <span>Apuesta {totalBets}</span>
           </div>
         </div>

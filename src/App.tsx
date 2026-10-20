@@ -20,6 +20,7 @@ import {
   enrichMatchesWithEngine,
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
+  formatActualResultDetail,
 } from './services/api';
 import {
   CURRENT_MODEL_VERSION,
@@ -29,7 +30,7 @@ import { DEFAULT_BANKROLL } from './engine/valueBetting';
 import { MinimalistHeader } from './components/MinimalistHeader';
 import { MainTabId, MinimalistTabBar } from './components/MinimalistTabBar';
 import { Top5Tab } from './components/tabs/Top5Tab';
-import { MatchesTab } from './components/tabs/MatchesTab';
+import { isMatchCurrentlyLive, MatchesTab } from './components/tabs/MatchesTab';
 import { ModelLearningTab } from './components/tabs/ModelLearningTab';
 import { VariablesAndFiltersTab } from './components/tabs/VariablesAndFiltersTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
@@ -41,6 +42,7 @@ import {
   loadUserDataFromFirestore,
   saveUserDataToFirestore,
 } from './firebase/userSync';
+import { CurrencyProvider, normalizeCurrencyCode } from './context/CurrencyContext';
 
 const DEFAULT_PROFILES: SearchProfile[] = [
   {
@@ -52,6 +54,7 @@ const DEFAULT_PROFILES: SearchProfile[] = [
     minOdds: 1.25,
     maxOdds: 5.5,
     selectedLeagues: [
+      'col.1',
       'eng.1',
       'esp.1',
       'uefa.champions',
@@ -71,17 +74,11 @@ const DEFAULT_PROFILES: SearchProfile[] = [
     ],
     selectedMarkets: [
       '1X2',
-      'DoubleChance',
       'OverUnder15',
       'OverUnder25',
       'OverUnder35',
       'BTTS',
-      'DNB',
       'AsianHandicap',
-      'CleanSheet',
-      'Combo',
-      'Corners',
-      'Cards',
     ],
     top5Count: 5,
     filterObjective: 'VALUE',
@@ -218,11 +215,30 @@ export function App() {
   const [isFirebaseSyncOpen, setIsFirebaseSyncOpen] = useState<boolean>(false);
   const [isMonteCarloOpen, setIsMonteCarloOpen] = useState<boolean>(false);
 
-  // Bankroll
+  // Bankroll (default COP)
   const [bankroll, setBankroll] = useState<BankrollSettings>(() => {
     try {
+      const savedCurrency = localStorage.getItem('kvantbet_currency');
       const saved = localStorage.getItem('kvantbet_bankroll');
-      return saved ? JSON.parse(saved) : DEFAULT_BANKROLL;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const normCurr = savedCurrency
+          ? normalizeCurrencyCode(savedCurrency)
+          : parsed.currency === '€'
+          ? 'COP'
+          : normalizeCurrencyCode(parsed.currency);
+        const normTotal =
+          normCurr === 'COP' && parsed.totalBankroll <= 10000
+            ? 1500000
+            : parsed.totalBankroll || DEFAULT_BANKROLL.totalBankroll;
+        return {
+          ...DEFAULT_BANKROLL,
+          ...parsed,
+          currency: normCurr,
+          totalBankroll: normTotal,
+        };
+      }
+      return DEFAULT_BANKROLL;
     } catch {
       return DEFAULT_BANKROLL;
     }
@@ -438,8 +454,31 @@ export function App() {
         bankroll
       );
 
+      // Enrich existing evaluated matches with real ESPN matchStats if available
+      const statsByMatchId = new Map(
+        data.filter((m) => m.matchStats).map((m) => [m.id, m.matchStats!])
+      );
+
+      setEvaluatedMatches((prev) => {
+        const enrichedPrev = prev.map((rec) => {
+          const freshStats = statsByMatchId.get(rec.matchId) || rec.matchStats;
+          const detail = formatActualResultDetail(
+            rec.pick,
+            rec.selectionName,
+            rec.actualScore,
+            freshStats
+          );
+          if (freshStats !== rec.matchStats || detail !== rec.actualResultDetail) {
+            return { ...rec, matchStats: freshStats, actualResultDetail: detail };
+          }
+          return rec;
+        });
+        return autoEval.newEvaluations.length > 0
+          ? [...autoEval.newEvaluations, ...enrichedPrev]
+          : enrichedPrev;
+      });
+
       if (autoEval.newEvaluations.length > 0) {
-        setEvaluatedMatches((prev) => [...autoEval.newEvaluations, ...prev]);
         setWeights(autoEval.updatedWeights);
         if (autoEval.newVersionRecord) {
           setVersions((prev) => [autoEval.newVersionRecord!, ...prev]);
@@ -529,14 +568,17 @@ export function App() {
   };
 
   // Counts for tabs
-  const liveCount = useMemo(() => matches.filter((m) => m.status === 'live').length, [matches]);
+  const liveCount = useMemo(
+    () => matches.filter((m) => isMatchCurrentlyLive(m)).length,
+    [matches]
+  );
 
   // All active signals for Monte Carlo simulation
   const allActiveSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];
     matches.forEach((m) => {
       (m.prediction?.allSignals || []).forEach((s) => {
-        if (s.edgePct >= activeProfile.minEdge) {
+        if (s.edgePct >= activeProfile.minEdge && !s.isAnomalousEdge && s.edgePct <= 10.0) {
           list.push(s);
         }
       });
@@ -545,7 +587,13 @@ export function App() {
   }, [matches, activeProfile.minEdge]);
 
   return (
-    <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>
+    <CurrencyProvider
+      initialCurrency={bankroll.currency}
+      onCurrencyChange={(newCurr) => {
+        setBankroll((prev) => ({ ...prev, currency: newCurr }));
+      }}
+    >
+      <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>
       {/* Offline Status Warning */}
       <OfflineIndicator />
 
@@ -692,7 +740,8 @@ export function App() {
         bankroll={bankroll}
         onApplyDynamicKelly={handleApplyDynamicKelly}
       />
-    </div>
+      </div>
+    </CurrencyProvider>
   );
 }
 export default App;

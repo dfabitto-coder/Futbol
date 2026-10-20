@@ -19,6 +19,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { BankrollSettings, FilterObjective, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
+import { useCurrency } from '../../context/CurrencyContext';
 
 interface Top5TabProps {
   matches: Match[];
@@ -31,12 +32,12 @@ interface Top5TabProps {
 
 export const Top5Tab: React.FC<Top5TabProps> = ({
   matches,
-  bankroll,
   activeProfile,
   isLoading,
   onOpenMonteCarlo,
   onUpdateProfileObjective,
 }) => {
+  const { formatCurrency } = useCurrency();
   const [selectedMarketCategory, setSelectedMarketCategory] = useState<string>('all');
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
@@ -49,19 +50,20 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     }
   };
 
-  // Only the 4 core markets requested: 1X2, Over/Under 2.5, Ambos Marcan (BTTS), Doble Oportunidad
+  // RULE 2: Dixon-Coles strictly supports Goals & 1X2 outcomes:
+  // 1X2, Over/Under de goles, Ambos Marcan (BTTS), and Hándicap Asiático de goles.
   const isCoreMarket = (pick: string): boolean => {
     return (
       ['1', 'X', '2'].includes(pick) ||
-      ['Over2.5', 'Under2.5'].includes(pick) ||
+      ['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(pick) ||
       ['BTTS_Yes', 'BTTS_No'].includes(pick) ||
-      ['1X', 'X2', '12'].includes(pick)
+      ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick)
     );
   };
 
   const minProbThreshold = (activeProfile.minProbability || 55) / 100;
 
-  // Flatten signals restricted strictly to the 4 core markets
+  // Flatten signals restricted strictly to compatible markets and with RULE 1 (Edge <= 10.0% cap)
   const allCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
   const fallbackCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
 
@@ -69,12 +71,15 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     (m.prediction.allSignals || []).forEach((sig) => {
       if (!isCoreMarket(sig.pick)) return;
 
+      // RULE 1: STRICT SAFETY CAP - Ignore any bet where calculated Edge exceeds +10.0%
+      if (sig.isAnomalousEdge || sig.edgePct > 10.0) return;
+
       // Filter by selected core market tab
       if (selectedMarketCategory !== 'all') {
         if (selectedMarketCategory === '1X2' && !['1', 'X', '2'].includes(sig.pick)) return;
-        if (selectedMarketCategory === 'OU25' && !['Over2.5', 'Under2.5'].includes(sig.pick)) return;
+        if (selectedMarketCategory === 'OU25' && !['Over2.5', 'Under2.5', 'Over1.5', 'Under1.5', 'Over3.5', 'Under3.5'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'BTTS' && !['BTTS_Yes', 'BTTS_No'].includes(sig.pick)) return;
-        if (selectedMarketCategory === 'DC' && !['1X', 'X2', '12'].includes(sig.pick)) return;
+        if (selectedMarketCategory === 'AH' && !['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(sig.pick)) return;
       }
 
       fallbackCandidates.push({ match: m, signal: sig });
@@ -85,8 +90,8 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
           allCandidates.push({ match: m, signal: sig });
         }
       } else {
-        // En modo Puro Valor: exige el umbral de ventaja (edge %)
-        if (sig.edgePct >= activeProfile.minEdge) {
+        // En modo Puro Valor: exige el umbral de ventaja (edge %) dentro del cap (+activeProfile.minEdge% a +10.0%)
+        if (sig.edgePct >= activeProfile.minEdge && sig.edgePct <= 10.0) {
           allCandidates.push({ match: m, signal: sig });
         }
       }
@@ -105,7 +110,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
       }
       return b.signal.edgePct - a.signal.edgePct;
     } else {
-      // Mode VALUE: Sort by double signal then edgePct descending
+      // Mode VALUE: Sort by double signal then edgePct descending (all are <= 10%)
       if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
       if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
       return b.signal.edgePct - a.signal.edgePct;
@@ -165,9 +170,9 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
           {[
             { id: 'all', label: 'Todos (4 Mercados)' },
             { id: '1X2', label: '1X2' },
-            { id: 'OU25', label: 'Over / Under 2.5' },
+            { id: 'OU25', label: 'Over / Under Goles' },
             { id: 'BTTS', label: 'Ambos Marcan' },
-            { id: 'DC', label: 'Doble Oportunidad' },
+            { id: 'AH', label: 'Hándicap Asiático' },
           ].map((cat) => (
             <button
               key={cat.id}
@@ -195,6 +200,19 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
         )}
       </div>
 
+      {/* Rule 4 & Rule 1: Mandatory Lineup Warning + Edge Cap Banner */}
+      {currentObjective === 'VALUE' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-medium">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+            <span><strong>Alerta:</strong> El modelo no tiene en cuenta lesiones ni alineaciones.</span>
+          </div>
+          <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
+            🛡️ Cap de Seguridad: Ignorando edges &gt; +10.0%
+          </span>
+        </div>
+      )}
+
       {/* Grid of Picks */}
       {isLoading ? (
         <div className="py-16 text-center text-slate-500 dark:text-slate-400 text-sm">
@@ -202,7 +220,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
         </div>
       ) : topPicks.length === 0 ? (
         <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-slate-500 dark:text-slate-400">
-          No hay pronósticos que alcancen los filtros seleccionados en los 4 mercados clave.
+          No hay pronósticos que alcancen los filtros seleccionados para la fecha de hoy dentro del límite de seguridad (+10% max edge).
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -309,7 +327,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                     <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
                       <div className="text-[10px] text-slate-500 dark:text-slate-400">Sugerido</div>
                       <div className="text-sm font-bold text-slate-900 dark:text-slate-200">
-                        {sig.recommendedStake} {bankroll.currency}
+                        {formatCurrency(sig.recommendedStake)}
                       </div>
                     </div>
                   </div>
@@ -325,6 +343,14 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                     {sig.fatigueImpactText || 'Condición física óptima'}
                   </div>
                 </div>
+
+                {/* Rule 4: Lineup & Injury Warning inside pick card */}
+                {currentObjective === 'VALUE' && (
+                  <div className="text-[10px] text-amber-600 dark:text-amber-400 bg-amber-500/5 border border-amber-500/20 px-2.5 py-1 rounded-lg flex items-center gap-1.5 font-sans">
+                    <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                    <span>Alerta: El modelo no tiene en cuenta lesiones ni alineaciones.</span>
+                  </div>
+                )}
 
                 {/* Collapsible Quantitative Breakdown */}
                 <button

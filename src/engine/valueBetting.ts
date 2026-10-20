@@ -13,8 +13,8 @@ import {
 } from '../types/football';
 
 export const DEFAULT_BANKROLL: BankrollSettings = {
-  totalBankroll: 1000,
-  currency: '€',
+  totalBankroll: 1500000,
+  currency: 'COP',
   maxKellyCapPct: 0.03, // 3% cap
   kellyFractionMultiplier: 0.25, // 1/4 Kelly
   minEdgeForBet: 4.2, // 4.2% threshold for 🟢 APOSTAR
@@ -165,7 +165,8 @@ export function calculateFractionalKelly(
   const fractionalKelly = fullKelly * bankroll.kellyFractionMultiplier;
   const cappedFraction = Math.min(bankroll.maxKellyCapPct, Math.max(0, fractionalKelly));
   const rawStake = cappedFraction * bankroll.totalBankroll;
-  const stakeAmount = Number(rawStake.toFixed(2));
+  const isCOP = (bankroll.currency || 'COP').toUpperCase() === 'COP';
+  const stakeAmount = isCOP ? Math.round(rawStake) : Number(rawStake.toFixed(2));
 
   return {
     kellyFraction: Number(cappedFraction.toFixed(4)),
@@ -194,20 +195,32 @@ export function evaluateValueSignal(
   const edgePct = Number(((modelProb - impliedProb) * 100).toFixed(2));
   const expectedValue = Number(((bestOdds * modelProb) - 1).toFixed(4));
 
+  // Rule 1: Safety Cap & Anomaly Detection (max +10.0% edge against Pinnacle/Market)
+  // Edges > 10% indicate Dixon-Coles divergence or data discrepancy.
+  const isAnomalousEdge = edgePct > 10.0;
+  let anomalyWarning: string | undefined = undefined;
+
   let trafficLight: TrafficLight = 'NO_APOSTAR';
-  if (edgePct >= bankroll.minEdgeForBet) {
+  if (isAnomalousEdge) {
+    trafficLight = 'NO_APOSTAR'; // Disqualify from betting immediately
+    anomalyWarning = `Bandera roja: Edge anómalo (+${edgePct.toFixed(1)}% > +10%). Matemáticamente inverosímil frente a cuotas sharp. Posible desajuste del modelo o error en cuota.`;
+  } else if (edgePct >= bankroll.minEdgeForBet) {
     trafficLight = 'APOSTAR';
   } else if (edgePct >= 2.0) {
     trafficLight = 'DUDOSO';
   }
 
-  const beatsPinnacle = !!pinnacleFairOdds && bestOdds > pinnacleFairOdds;
+  const beatsPinnacle = !isAnomalousEdge && !!pinnacleFairOdds && bestOdds > pinnacleFairOdds;
   const isDoubleSignal = trafficLight === 'APOSTAR' && beatsPinnacle;
 
-  const { kellyFraction, stakeAmount } = calculateFractionalKelly(bestOdds, modelProb, bankroll);
+  const { kellyFraction, stakeAmount } = isAnomalousEdge
+    ? { kellyFraction: 0, stakeAmount: 0 }
+    : calculateFractionalKelly(bestOdds, modelProb, bankroll);
 
-  // Confidence score based on edge and consensus
-  const confidenceScore = Math.min(99, Math.max(45, Math.round(modelProb * 80 + (beatsPinnacle ? 15 : 5))));
+  // Confidence score based on edge and consensus (capped for anomalies)
+  const confidenceScore = isAnomalousEdge
+    ? 20
+    : Math.min(99, Math.max(45, Math.round(modelProb * 80 + (beatsPinnacle ? 15 : 5))));
 
   // Idea 1: CLV estimation & Line Movement Tracker (Steam Money / Sharp Movement)
   const clvEstimatedPct = pinnacleFairOdds && pinnacleFairOdds > 0
@@ -217,7 +230,7 @@ export function evaluateValueSignal(
   // Realistic opening odds: when high value exists, sharp line has compressed down
   const openingOdds = additionalMeta?.openingOdds ?? (
     bestOdds > 1.05
-      ? Number((bestOdds * (edgePct > 4 ? 1.042 : edgePct > 2 ? 1.02 : 0.99)).toFixed(2))
+      ? Number((bestOdds * (edgePct > 4 && !isAnomalousEdge ? 1.042 : edgePct > 2 ? 1.02 : 0.99)).toFixed(2))
       : bestOdds
   );
 
@@ -242,6 +255,9 @@ export function evaluateValueSignal(
     staleWarningText = 'Posible cuota obsoleta (+18% sobre línea Pinnacle). Revisa límites de bookmaker.';
   }
 
+  // Rule 4: Mandatory Lineup & Injury Warning
+  const lineupWarning = 'Alerta: El modelo no tiene en cuenta lesiones ni alineaciones.';
+
   return {
     pick,
     marketName,
@@ -260,6 +276,11 @@ export function evaluateValueSignal(
     pinnacleFairOdds,
     confidenceScore,
     clvEstimatedPct,
+
+    // Rule 1 & Rule 4
+    isAnomalousEdge,
+    anomalyWarning,
+    lineupWarning,
 
     // Idea 1
     openingOdds,
@@ -310,12 +331,6 @@ export function evaluateAllSignals(
     doubleChanceX2?: number;
     expectedHomeGoals?: number;
     expectedAwayGoals?: number;
-    expectedCorners?: number;
-    over95CornersProb?: number;
-    under95CornersProb?: number;
-    expectedCards?: number;
-    over35CardsProb?: number;
-    under35CardsProb?: number;
     fatigueImpactText?: string;
     keyAbsenceImpactText?: string;
   },
@@ -636,50 +651,6 @@ export function evaluateAllSignals(
       undefined,
       bankroll
     ),
-
-    // Córners (Saques de Esquina)
-    evaluateValueSignal(
-      'Over9.5_Corners',
-      'Córners (O/U 9.5)',
-      'Más de 9.5 Córners',
-      pred.over95CornersProb ?? 0.52,
-      Math.max(1.55, Number((1 / ((pred.over95CornersProb ?? 0.52) * 1.05)).toFixed(2))),
-      'Bet365',
-      Number((1 / Math.max(0.01, pred.over95CornersProb ?? 0.52)).toFixed(3)),
-      bankroll
-    ),
-    evaluateValueSignal(
-      'Under9.5_Corners',
-      'Córners (O/U 9.5)',
-      'Menos de 9.5 Córners',
-      pred.under95CornersProb ?? 0.48,
-      Math.max(1.55, Number((1 / ((pred.under95CornersProb ?? 0.48) * 1.05)).toFixed(2))),
-      'Pinnacle',
-      Number((1 / Math.max(0.01, pred.under95CornersProb ?? 0.48)).toFixed(3)),
-      bankroll
-    ),
-
-    // Tarjetas (Amonestaciones)
-    evaluateValueSignal(
-      'Over3.5_Cards',
-      'Tarjetas (O/U 3.5)',
-      'Más de 3.5 Tarjetas',
-      pred.over35CardsProb ?? 0.54,
-      Math.max(1.50, Number((1 / ((pred.over35CardsProb ?? 0.54) * 1.05)).toFixed(2))),
-      'Bet365',
-      Number((1 / Math.max(0.01, pred.over35CardsProb ?? 0.54)).toFixed(3)),
-      bankroll
-    ),
-    evaluateValueSignal(
-      'Under3.5_Cards',
-      'Tarjetas (O/U 3.5)',
-      'Menos de 3.5 Tarjetas',
-      pred.under35CardsProb ?? 0.46,
-      Math.max(1.50, Number((1 / ((pred.under35CardsProb ?? 0.46) * 1.05)).toFixed(2))),
-      'Pinnacle',
-      Number((1 / Math.max(0.01, pred.under35CardsProb ?? 0.46)).toFixed(3)),
-      bankroll
-    ),
   ];
 
   // Attach context to all signals
@@ -691,15 +662,24 @@ export function evaluateAllSignals(
     keyAbsenceImpactText: s.keyAbsenceImpactText ?? pred.keyAbsenceImpactText,
   }));
 
-  // Sort strictly from BEST TO WORST by Edge %
+  // Sort: Non-anomalous first, then double signal, then edgePct descending
+  // Signals with Edge > 10% are flagged as red-flag anomalies and pushed down
   const sorted = [...enrichedSignals].sort((a, b) => {
+    // Anomalous edge (>10%) pushed to bottom
+    if (!a.isAnomalousEdge && b.isAnomalousEdge) return -1;
+    if (a.isAnomalousEdge && !b.isAnomalousEdge) return 1;
+
     if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
     if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
     return b.edgePct - a.edgePct;
   });
 
+  // Choose the best valid non-anomalous signal strictly with edge <= 10.0%
+  const validSignals = sorted.filter((s) => !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= -5.0);
+  const bestSignal = validSignals.length > 0 ? validSignals[0] : undefined;
+
   return {
     allSignals: sorted,
-    bestSignal: sorted[0],
+    bestSignal,
   };
 }

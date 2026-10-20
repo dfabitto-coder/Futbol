@@ -33,8 +33,75 @@ import {
   LEAGUES_CONFIG,
 } from './espnDirect';
 
-const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_';
+const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v7_';
 const CLIENT_CACHE_TTL_MS = 25 * 60 * 1000;
+
+/**
+ * Generates a rich, human-readable "Resultado Real" string based on the bet type
+ * and the official ESPN statistics of the finished match.
+ */
+export function formatActualResultDetail(
+  pick: string,
+  selectionName: string,
+  actualScore: string,
+  matchStats?: {
+    homeGoals?: number;
+    awayGoals?: number;
+    totalGoals?: number;
+    totalCorners?: number;
+    totalCards?: number;
+    yellowCards?: number;
+    redCards?: number;
+  }
+): string {
+  const selLower = (selectionName || '').toLowerCase();
+  const pickLower = (pick || '').toLowerCase();
+
+  const scoreParts = (actualScore || '0-0').split('-').map((n) => Number(n.trim()));
+  const parsedHome = Number.isFinite(scoreParts[0]) ? scoreParts[0] : 0;
+  const parsedAway = Number.isFinite(scoreParts[1]) ? scoreParts[1] : 0;
+  const totalGoals =
+    matchStats?.totalGoals !== undefined
+      ? matchStats.totalGoals
+      : parsedHome + parsedAway;
+
+  // 1. If the prediction was on Cards / Tarjetas (e.g. legacy or specific card markets)
+  if (selLower.includes('tarjeta') || pickLower.includes('card')) {
+    if (matchStats?.totalCards !== undefined) {
+      return `${matchStats.totalCards} Tarjetas en el partido (Marcador: ${actualScore})`;
+    }
+    return `Marcador Final: ${actualScore} (${totalGoals} Goles en el partido)`;
+  }
+
+  // 2. If the prediction was on Corners / Córners
+  if (selLower.includes('córner') || selLower.includes('corner') || pickLower.includes('corner')) {
+    if (matchStats?.totalCorners !== undefined) {
+      return `${matchStats.totalCorners} Córners en el partido (Marcador: ${actualScore})`;
+    }
+    return `Marcador Final: ${actualScore} (${totalGoals} Goles en el partido)`;
+  }
+
+  // 3. If the prediction was on Goals (Over/Under, Ambos Marcan / BTTS)
+  if (
+    pickLower.startsWith('over') ||
+    pickLower.startsWith('under') ||
+    pickLower.startsWith('btts') ||
+    selLower.includes('goles') ||
+    selLower.includes('marcan')
+  ) {
+    const extraStats: string[] = [];
+    if (matchStats?.totalCorners !== undefined) extraStats.push(`${matchStats.totalCorners} Córners`);
+    if (matchStats?.totalCards !== undefined) extraStats.push(`${matchStats.totalCards} Tarjetas`);
+    const extraSuffix = extraStats.length > 0 ? ` • ${extraStats.join(' • ')}` : '';
+    return `${totalGoals} Goles en el partido (Marcador: ${actualScore}${extraSuffix})`;
+  }
+
+  // 4. Default (1X2, Doble Oportunidad, Hándicap Asiático, etc.): Show final score + stats summary
+  const extraStats: string[] = [`${totalGoals} Goles`];
+  if (matchStats?.totalCorners !== undefined) extraStats.push(`${matchStats.totalCorners} Córners`);
+  if (matchStats?.totalCards !== undefined) extraStats.push(`${matchStats.totalCards} Tarjetas`);
+  return `Marcador Final: ${actualScore} (${extraStats.join(' • ')})`;
+}
 
 export interface FetchMatchesOptions {
   league?: LeagueId | 'all';
@@ -217,10 +284,14 @@ export function enrichMatchesWithEngine(
   });
 
   // Calculate Global Top 5 across ALL markets and ALL matches!
+  // STRICT SAFETY CAP: Exclude any signal where edgePct > 10.0% (mathematically implausible anomaly)
   const allGlobalSignals: Array<{ matchId: string; pick: string; signal: any }> = [];
   processed.forEach((m) => {
     (m.prediction.allSignals || []).forEach((sig) => {
-      allGlobalSignals.push({ matchId: m.id, pick: sig.pick, signal: sig });
+      // Exclude anomalous edges above +10.0%
+      if (!sig.isAnomalousEdge && sig.edgePct <= 10.0 && sig.edgePct >= 2.0) {
+        allGlobalSignals.push({ matchId: m.id, pick: sig.pick, signal: sig });
+      }
     });
   });
 
@@ -252,14 +323,23 @@ export function enrichMatchesWithEngine(
       }
     });
 
-    // Re-sort match signals: strictly from BEST TO WORST by Edge %
+    // Re-sort match signals: Valid non-anomalous (edge <= 10%) first, then double signal, then edge % descending
     m.prediction.allSignals.sort((a, b) => {
+      const aAnomalous = a.isAnomalousEdge || a.edgePct > 10.0;
+      const bAnomalous = b.isAnomalousEdge || b.edgePct > 10.0;
+      if (!aAnomalous && bAnomalous) return -1;
+      if (aAnomalous && !bAnomalous) return 1;
+
       if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
       if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
       return b.edgePct - a.edgePct;
     });
 
-    m.prediction.bestSignal = m.prediction.allSignals[0];
+    // Pick valid non-anomalous signal as bestSignal
+    const validMatchSignals = m.prediction.allSignals.filter(
+      (s) => !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= -5.0
+    );
+    m.prediction.bestSignal = validMatchSignals.length > 0 ? validMatchSignals[0] : undefined;
     m.isTop5 = matchHasTop5;
   });
 
@@ -335,15 +415,6 @@ export function evaluateFinishedMatchesAutomatically(
     let won = false;
     let isVoid = false;
 
-    // Actual or recorded corners and cards
-    const actualCorners = m.homeCorners !== undefined && m.awayCorners !== undefined
-      ? (m.homeCorners + m.awayCorners)
-      : Math.max(5, Math.min(16, Math.round(homeGoals * 2 + awayGoals * 1.5 + 5)));
-
-    const actualCards = m.homeCards !== undefined && m.awayCards !== undefined
-      ? (m.homeCards + m.awayCards)
-      : Math.max(2, Math.min(8, Math.abs(homeGoals - awayGoals) <= 1 ? 5 : 3));
-
     if (pick === '1') won = actualOutcome === '1';
     else if (pick === 'X') won = actualOutcome === 'X';
     else if (pick === '2') won = actualOutcome === '2';
@@ -371,30 +442,34 @@ export function evaluateFinishedMatchesAutomatically(
     else if (pick === 'CleanSheet_Home') won = awayGoals === 0;
     else if (pick === 'CleanSheet_Away') won = homeGoals === 0;
     else if (pick === 'BTTS_Over2.5') won = homeGoals > 0 && awayGoals > 0 && homeGoals + awayGoals >= 3;
-    else if (pick === 'Over8.5_Corners') won = actualCorners >= 9;
-    else if (pick === 'Under8.5_Corners') won = actualCorners <= 8;
-    else if (pick === 'Over9.5_Corners') won = actualCorners >= 10;
-    else if (pick === 'Under9.5_Corners') won = actualCorners <= 9;
-    else if (pick === 'Over10.5_Corners') won = actualCorners >= 11;
-    else if (pick === 'Under10.5_Corners') won = actualCorners <= 10;
-    else if (pick === 'Over3.5_Cards') won = actualCards >= 4;
-    else if (pick === 'Under3.5_Cards') won = actualCards <= 3;
-    else if (pick === 'Over4.5_Cards') won = actualCards >= 5;
-    else if (pick === 'Under4.5_Cards') won = actualCards <= 4;
 
-    let marketCategory: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO' = '1X2';
+    let marketCategory: '1X2' | 'GOLES' | 'HANDICAP' | 'OTRO' = '1X2';
     if (['1', 'X', '2', '1X', 'X2', '12', 'DNB_1', 'DNB_2'].includes(pick)) marketCategory = '1X2';
     else if (['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5', 'BTTS_Yes', 'BTTS_No', 'CleanSheet_Home', 'CleanSheet_Away', 'BTTS_Over2.5'].includes(pick)) marketCategory = 'GOLES';
-    else if (pick.includes('Corners')) marketCategory = 'CORNERS';
-    else if (pick.includes('Cards')) marketCategory = 'TARJETAS';
     else if (pick.includes('AH_')) marketCategory = 'HANDICAP';
 
     const stake = sig?.recommendedStake || (bankroll.totalBankroll * 0.01);
     const odds = sig?.bestOdds || 1.95;
-    const profitOrLoss = isVoid ? 0 : won ? Number((stake * (odds - 1)).toFixed(2)) : -stake;
+    const isCOP = (bankroll.currency || 'COP').toUpperCase() === 'COP';
+    const rawProfit = isVoid ? 0 : won ? stake * (odds - 1) : -stake;
+    const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
 
     // Estimate CLV
     const clvPct = sig?.clvEstimatedPct || 0;
+
+    const matchStats = m.matchStats || {
+      homeGoals,
+      awayGoals,
+      totalGoals: homeGoals + awayGoals,
+    };
+
+    const selectionLabel = sig?.selectionName || `${m.homeTeam.name} (1)`;
+    const actualResultDetail = formatActualResultDetail(
+      pick,
+      selectionLabel,
+      actualScore,
+      matchStats
+    );
 
     const evalRecord: EvaluatedMatch = {
       id: `eval_${m.id}_${Date.now()}`,
@@ -405,7 +480,7 @@ export function evaluateFinishedMatchesAutomatically(
       evaluatedAt: new Date().toISOString(),
       modelVersion: runningWeights.version || CURRENT_MODEL_VERSION,
       pick,
-      selectionName: sig?.selectionName || `${m.homeTeam.name} (1)`,
+      selectionName: selectionLabel,
       odds,
       bookmaker: sig?.bookmaker || 'Pinnacle',
       modelProb: sig?.modelProb || m.prediction.homeProb,
@@ -420,15 +495,14 @@ export function evaluateFinishedMatchesAutomatically(
       stake,
       profitOrLoss,
       usedFactors: m.prediction.factors,
-      actualCorners,
-      actualCards,
       marketCategory,
+      actualResultDetail,
+      matchStats,
     };
 
     newEvaluations.push(evalRecord);
 
-    // Dynamic multi-market gradient calibration step:
-    // Re-adjusts model factors for 1X2, total goals, corners and cards simultaneously
+    // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets:
     const { updatedWeights: wStep, deltas } = calibrateWeights(
       runningWeights,
       m.prediction.factors,
@@ -436,8 +510,6 @@ export function evaluateFinishedMatchesAutomatically(
         actualOutcome,
         homeGoals,
         awayGoals,
-        actualCorners,
-        actualCards,
         predictedHomeProb: m.prediction.homeProb,
         predictedDrawProb: m.prediction.drawProb,
         predictedAwayProb: m.prediction.awayProb,
@@ -445,8 +517,6 @@ export function evaluateFinishedMatchesAutomatically(
         expectedAwayGoals: m.prediction.expectedAwayGoals,
         predictedOver25Prob: m.prediction.over25Prob,
         predictedBttsProb: m.prediction.bttsProb,
-        expectedCorners: m.prediction.expectedCorners,
-        expectedCards: m.prediction.expectedCards,
       }
     );
     runningWeights = wStep;

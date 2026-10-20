@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { BankrollSettings } from '../types/football';
 import { PWAInstallButton } from './PWAInstallButton';
+import { useCurrency } from '../context/CurrencyContext';
 
 interface MinimalistHeaderProps {
   bankroll: BankrollSettings;
@@ -39,6 +40,8 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
   onToggleTheme,
   onOpenMonteCarlo,
 }) => {
+  const { currency, formatCurrency } = useCurrency();
+
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
       <div className="max-w-6xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
@@ -49,6 +52,11 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
           </div>
           <span className="font-extrabold text-slate-900 dark:text-slate-100 text-base tracking-tight">
             Futbol
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
+            <span className="text-emerald-600 dark:text-emerald-400">{currency}</span>
+            <span>•</span>
+            <span>{formatCurrency(bankroll.totalBankroll)}</span>
           </span>
         </div>
 

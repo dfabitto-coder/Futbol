@@ -139,7 +139,7 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
       minOdds: 1.25,
       maxOdds: 5.5,
       top5Count: 5,
-      selectedMarkets: ['1X2', 'DoubleChance', 'OverUnder25', 'BTTS'],
+      selectedMarkets: ['1X2', 'OverUnder25', 'BTTS', 'AsianHandicap'],
       selectedLeagues: ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'uefa.champions'],
       updatedAt: new Date().toISOString(),
     };
@@ -151,19 +151,14 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
 
   const currentObjective: FilterObjective = profileForm.filterObjective || 'VALUE';
 
+  // RULE 2: Only Dixon-Coles compatible goal & outcome markets (no Corners, no Cards)
   const marketOptions: Array<{ key: SupportedMarketKey; label: string }> = [
-    { key: '1X2', label: '1X2 (Ganador)' },
-    { key: 'DoubleChance', label: 'Doble Oportunidad' },
-    { key: 'OverUnder25', label: 'Over / Under 2.5' },
-    { key: 'BTTS', label: 'Ambos Marcan' },
-    { key: 'OverUnder15', label: 'Más/Menos 1.5' },
-    { key: 'OverUnder35', label: 'Más/Menos 3.5' },
-    { key: 'DNB', label: 'Empate No Apuesta' },
-    { key: 'AsianHandicap', label: 'Hándicap Asiático' },
-    { key: 'CleanSheet', label: 'Portería a Cero' },
-    { key: 'Combo', label: 'Combo BTTS + Over' },
-    { key: 'Corners', label: 'Córners (Saques de Esquina)' },
-    { key: 'Cards', label: 'Tarjetas (Amonestaciones)' },
+    { key: '1X2', label: '1X2 (Ganador / Empate)' },
+    { key: 'OverUnder15', label: 'Over / Under 1.5 Goles' },
+    { key: 'OverUnder25', label: 'Over / Under 2.5 Goles' },
+    { key: 'OverUnder35', label: 'Over / Under 3.5 Goles' },
+    { key: 'BTTS', label: 'Ambos Marcan (BTTS)' },
+    { key: 'AsianHandicap', label: 'Hándicap Asiático de Goles' },
   ];
 
   return (
@@ -334,23 +329,26 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
               <span>Ventaja Mínima en Cuota (Edge)</span>
             </span>
             <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-              +{profileForm.minEdge.toFixed(1)}%
+              +{Math.min(9.5, profileForm.minEdge).toFixed(1)}% (Cap: +10%)
             </span>
           </div>
           <input
             type="range"
             min="0.0"
-            max="12.0"
+            max="9.5"
             step="0.5"
-            value={profileForm.minEdge}
+            value={Math.min(9.5, profileForm.minEdge)}
             onChange={(e) => updateField('minEdge', parseFloat(e.target.value))}
             className="w-full accent-emerald-500 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-            <span>0.0% (Sin filtro edge)</span>
+            <span>0.0% (Sin filtro)</span>
             <span>+3.5% (Estándar)</span>
-            <span>+12.0% (Alto Valor)</span>
+            <span>+10.0% (Cap Seguridad)</span>
           </div>
+          <p className="text-[10px] text-amber-600 dark:text-amber-400 pt-1">
+            🛡️ Límite de seguridad activo: Cualquier apuesta con Edge &gt; +10% es descartada o marcada con bandera roja.
+          </p>
         </div>
 
         {/* Odds range */}

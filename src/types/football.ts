@@ -4,6 +4,7 @@
  */
 
 export type LeagueId =
+  | 'col.1'
   | 'eng.1'
   | 'esp.1'
   | 'uefa.champions'
@@ -20,6 +21,20 @@ export type LeagueId =
   | 'usa.1'
   | 'uefa.conference'
   | 'copa.libertadores';
+
+export interface RealMatchStats {
+  homeGoals: number;
+  awayGoals: number;
+  totalGoals: number;
+  homeCorners?: number;
+  awayCorners?: number;
+  totalCorners?: number;
+  yellowCards?: number;
+  redCards?: number;
+  totalCards?: number;
+  shotsOnTarget?: number;
+  foulsCommitted?: number;
+}
 
 export interface LeagueInfo {
   id: LeagueId;
@@ -124,17 +139,7 @@ export type BetPick =
   | 'AH_+1.5_Away'
   | 'CleanSheet_Home'
   | 'CleanSheet_Away'
-  | 'BTTS_Over2.5'
-  | 'Over8.5_Corners'
-  | 'Under8.5_Corners'
-  | 'Over9.5_Corners'
-  | 'Under9.5_Corners'
-  | 'Over10.5_Corners'
-  | 'Under10.5_Corners'
-  | 'Over3.5_Cards'
-  | 'Under3.5_Cards'
-  | 'Over4.5_Cards'
-  | 'Under4.5_Cards';
+  | 'BTTS_Over2.5';
 
 export interface ValueEdgeSignal {
   pick: BetPick;
@@ -142,7 +147,7 @@ export interface ValueEdgeSignal {
   selectionName: string;
   modelProb: number; // e.g. 0.58 (58%)
   impliedProb: number; // e.g. 0.48 (48%)
-  edgePct: number; // e.g. +10.0%
+  edgePct: number; // e.g. +4.2%
   expectedValue: number; // EV = (odds * prob) - 1
   trafficLight: TrafficLight;
   bestOdds: number;
@@ -156,6 +161,13 @@ export interface ValueEdgeSignal {
   clvEstimatedPct?: number; // Closing line value difference
   isTop5?: boolean; // ⭐ Entra en el Top 5 Global
   top5Rank?: number; // Posición 1..5
+
+  // Rule 1: Edge Safety Cap & Anomaly detection
+  isAnomalousEdge?: boolean; // True if Edge > 10% (statistically implausible / model error)
+  anomalyWarning?: string;
+
+  // Rule 4: Lineup & Injury Warning
+  lineupWarning?: string; // "Alerta: El modelo no tiene en cuenta lesiones ni alineaciones"
 
   // Idea 1: CLV Tracker & Line Movement
   openingOdds?: number;
@@ -223,12 +235,6 @@ export interface ModelPrediction {
   doubleChanceX2?: number;
   expectedHomeGoals: number;
   expectedAwayGoals: number;
-  expectedCorners?: number;
-  over95CornersProb?: number;
-  under95CornersProb?: number;
-  expectedCards?: number;
-  over35CardsProb?: number;
-  under35CardsProb?: number;
   projectedScores: Array<{ home: number; away: number; prob: number }>;
   primaryScore: { home: number; away: number; prob: number };
   bestSignal?: ValueEdgeSignal;
@@ -252,15 +258,12 @@ export interface Match {
   awayTeam: TeamStats;
   homeScore?: number;
   awayScore?: number;
-  homeCorners?: number;
-  awayCorners?: number;
-  homeCards?: number;
-  awayCards?: number;
   odds: BookmakerOdds[];
   marketAnalysis: MarketAnalysis;
   prediction: ModelPrediction;
   venue?: string;
   isTop5?: boolean;
+  matchStats?: RealMatchStats;
 }
 
 export type ValidationStatus = 'acertado' | 'fallido' | 'anulado' | 'pendiente';
@@ -312,9 +315,9 @@ export interface EvaluatedMatch {
   stake: number;
   profitOrLoss: number;
   usedFactors: QuantitativeFactors;
-  actualCorners?: number;
-  actualCards?: number;
-  marketCategory?: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
+  marketCategory?: '1X2' | 'GOLES' | 'HANDICAP' | 'OTRO';
+  actualResultDetail?: string;
+  matchStats?: RealMatchStats;
 }
 
 export interface ModelVersionRecord {
@@ -378,9 +381,7 @@ export type SupportedMarketKey =
   | 'DNB'
   | 'AsianHandicap'
   | 'CleanSheet'
-  | 'Combo'
-  | 'Corners'
-  | 'Cards';
+  | 'Combo';
 
 export type FilterObjective = 'VALUE' | 'PROBABILITY';
 

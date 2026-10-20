@@ -47,10 +47,19 @@ export const QuantitativeValueTab: React.FC<QuantitativeValueTabProps> = ({
   );
   const [sortAsc, setSortAsc] = useState<boolean>(false);
 
+  const isCompatibleMarket = (pick: string) =>
+    ['1', 'X', '2', 'Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5', 'BTTS_Yes', 'BTTS_No', 'AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick);
+
   // Extract all signals from matches
   const rows: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
   matches.forEach((m) => {
     (m.prediction.allSignals || []).forEach((sig) => {
+      // Rule 2: Compatible markets only
+      if (!isCompatibleMarket(sig.pick)) return;
+
+      // Rule 1: Strict safety cap at +10.0%
+      if (sig.isAnomalousEdge || sig.edgePct > 10.0) return;
+
       // Filter by league
       if (selectedLeague !== 'all' && m.leagueId !== selectedLeague) return;
 
@@ -62,8 +71,8 @@ export const QuantitativeValueTab: React.FC<QuantitativeValueTabProps> = ({
 
       // Filter by market type
       if (marketFilter === '1X2' && !['1', 'X', '2'].includes(sig.pick)) return;
-      if (marketFilter === 'OU' && !['Over2.5', 'Under2.5'].includes(sig.pick)) return;
-      if (marketFilter === 'OTHER' && ['1', 'X', '2', 'Over2.5', 'Under2.5'].includes(sig.pick)) return;
+      if (marketFilter === 'OU' && !['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(sig.pick)) return;
+      if (marketFilter === 'OTHER' && ['1', 'X', '2', 'Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(sig.pick)) return;
 
       rows.push({ match: m, signal: sig });
     });
@@ -81,6 +90,14 @@ export const QuantitativeValueTab: React.FC<QuantitativeValueTabProps> = ({
 
   return (
     <div className="space-y-4 text-xs text-slate-200">
+      {/* Rule 4 & Rule 1: Mandatory Lineup Warning + Edge Cap Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-medium">
+        <span>⚠️ <strong>Alerta:</strong> El modelo no tiene en cuenta lesiones ni alineaciones.</span>
+        <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+          🛡️ Cap de Seguridad: Ignorando edges &gt; +10.0%
+        </span>
+      </div>
+
       {/* Tab Header & Control Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-4 rounded-xl border border-slate-800 bg-slate-900/60">
         <div>

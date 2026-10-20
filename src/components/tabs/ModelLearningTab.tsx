@@ -17,6 +17,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
+import { useCurrency } from '../../context/CurrencyContext';
+import { formatActualResultDetail } from '../../services/api';
 
 interface ModelLearningTabProps {
   weights: ModelWeights;
@@ -30,6 +32,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   evaluatedMatches,
   onResetHistory,
 }) => {
+  const { formatCurrency } = useCurrency();
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
@@ -148,8 +151,8 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
 
         <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
           <div className="text-xs text-slate-500 dark:text-slate-400">Balance (P&L)</div>
-          <div className={`text-xl font-mono font-bold mt-1 ${totalPnL >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-            {totalPnL >= 0 ? `+${totalPnL.toFixed(1)}€` : `${totalPnL.toFixed(1)}€`}
+          <div className={`text-lg sm:text-xl font-mono font-bold mt-1 truncate ${totalPnL >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+            {formatCurrency(totalPnL, { showSign: true })}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">Retorno neto</div>
         </div>
@@ -205,40 +208,84 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             No hay registros evaluados en esta categoría aún.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-            {filteredHistory.map((record) => (
-              <div
-                key={record.id}
-                className="py-2.5 flex items-center justify-between gap-3 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-slate-900 dark:text-slate-200 truncate">{record.matchName}</span>
-                    <span
-                      className={`px-1.5 py-0.2 rounded font-mono font-bold text-[10px] uppercase ${
-                        record.status === 'acertado'
-                          ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
-                          : record.status === 'anulado'
-                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                          : 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
+          <div className="space-y-2.5">
+            {filteredHistory.map((record) => {
+              const realResultText =
+                record.actualResultDetail ||
+                formatActualResultDetail(
+                  record.pick,
+                  record.selectionName,
+                  record.actualScore,
+                  record.matchStats
+                );
+
+              return (
+                <div
+                  key={record.id}
+                  className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition hover:border-slate-300 dark:hover:border-slate-700"
+                >
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    {/* 1. Título y Estado */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                        {record.matchName}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] uppercase tracking-wide ${
+                          record.status === 'acertado'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                            : record.status === 'anulado'
+                            ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                        }`}
+                      >
+                        [{record.status.toUpperCase()}]
+                      </span>
+                      {record.leagueName && (
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          • {record.leagueName}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* 2. Predicción exacta */}
+                    <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
+                      <span className="text-slate-400 dark:text-slate-500 font-medium">Predicción:</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                        {record.selectionName}
+                      </span>
+                      <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                        @{record.odds.toFixed(2)}
+                      </span>
+                    </div>
+
+                    {/* 3. Resultado Real del partido basado en la estadística */}
+                    <div className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="font-bold text-slate-900 dark:text-white">Resultado Real:</span>
+                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md">
+                        {realResultText}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Right column: Stake & P&L */}
+                  <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 font-mono text-right shrink-0 border-t sm:border-t-0 sm:border-l border-slate-200 dark:border-slate-800 pt-2 sm:pt-0 sm:pl-3.5">
+                    <div className="text-[11px] text-slate-400">
+                      Stake: <span className="text-slate-700 dark:text-slate-300 font-semibold">{formatCurrency(record.stake)}</span>
+                    </div>
+                    <div
+                      className={`text-sm font-black ${
+                        record.profitOrLoss >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {record.status}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {record.selectionName} • Marcador: <strong className="text-slate-900 dark:text-white font-mono">{record.actualScore}</strong>
+                      {formatCurrency(record.profitOrLoss, { showSign: true })}
+                    </div>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-3 font-mono text-right shrink-0">
-                  <span className="text-slate-600 dark:text-slate-300">@{record.odds.toFixed(2)}</span>
-                  <span className={`font-bold ${record.profitOrLoss >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                    {record.profitOrLoss >= 0 ? `+${record.profitOrLoss.toFixed(1)}€` : `${record.profitOrLoss.toFixed(1)}€`}
-                  </span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

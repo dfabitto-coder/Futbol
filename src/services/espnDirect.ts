@@ -3,9 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { LeagueId } from '../types/football';
+import { LeagueId, RealMatchStats } from '../types/football';
 
 export const LEAGUES_CONFIG = [
+  {
+    id: 'col.1' as LeagueId,
+    name: 'Liga BetPlay Dimayor',
+    country: 'Colombia',
+    flag: '🇨🇴',
+    logo: 'https://a.espncdn.com/i/leaguelogos/soccer/500/1543.png',
+    oddsKey: 'soccer_colombia_primera_a',
+  },
   {
     id: 'eng.1' as LeagueId,
     name: 'Premier League',
@@ -251,6 +259,147 @@ export function generateBenchmarkOdds(
   ];
 }
 
+export function isEspnEventLive(event: any): boolean {
+  if (!event) return false;
+  const statusObj = event.status || event.competitions?.[0]?.status;
+  const typeObj = statusObj?.type || {};
+
+  if (typeObj.completed === true) return false;
+
+  const state = String(typeObj.state || '').toLowerCase().trim();
+  const statusName = String(typeObj.name || '').toUpperCase().trim();
+  const detail = String(typeObj.detail || '').toUpperCase().trim();
+  const shortDetail = String(typeObj.shortDetail || '').toUpperCase().trim();
+  const description = String(typeObj.description || '').toUpperCase().trim();
+
+  // ESPN universal live state is "in"
+  if (state === 'in' || state === 'live') return true;
+
+  const liveNames = new Set([
+    'STATUS_IN_PROGRESS',
+    'STATUS_HALFTIME',
+    'STATUS_FIRST_HALF',
+    'STATUS_SECOND_HALF',
+    'STATUS_OVERTIME',
+    'STATUS_EXTRA_TIME',
+    'STATUS_PENALTIES',
+    'STATUS_SHOOTOUT',
+    'STATUS_END_PERIOD',
+    'STATUS_ADDED_TIME',
+    'STATUS_LIVE',
+    'IN_PROGRESS',
+    'LIVE',
+  ]);
+  if (liveNames.has(statusName)) return true;
+
+  const liveTokens = ['1H', '2H', 'HT', 'ET', 'PEN', 'LIVE', 'IN PROGRESS', 'FIRST HALF', 'SECOND HALF', 'HALFTIME', 'ENTRETIEMPO', 'EN VIVO', 'EN JUEGO'];
+  if (
+    liveTokens.includes(shortDetail) ||
+    liveTokens.includes(detail) ||
+    liveTokens.includes(description)
+  ) {
+    return true;
+  }
+
+  // Active minute clock e.g. "34'", "45'+2'", "90'+4'" when not completed
+  if (/^\d+(\+\d+)?'$/.test(shortDetail) || /^\d+'(\+\d+')?$/.test(shortDetail)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isEspnEventFinished(event: any): boolean {
+  if (!event) return false;
+  const statusObj = event.status || event.competitions?.[0]?.status;
+  const typeObj = statusObj?.type || {};
+  const state = String(typeObj.state || '').toLowerCase().trim();
+  const statusName = String(typeObj.name || '').toUpperCase().trim();
+
+  return (
+    typeObj.completed === true ||
+    state === 'post' ||
+    statusName === 'STATUS_FULL_TIME' ||
+    statusName === 'STATUS_FINAL' ||
+    statusName === 'STATUS_FINAL_AET' ||
+    statusName === 'STATUS_FINAL_PEN'
+  );
+}
+
+export function extractEspnMatchStats(event: any, homeComp: any, awayComp: any): RealMatchStats {
+  const comp = event?.competitions?.[0];
+  const homeGoals = homeComp?.score !== undefined ? Number(homeComp.score) : 0;
+  const awayGoals = awayComp?.score !== undefined ? Number(awayComp.score) : 0;
+  const totalGoals = (Number.isFinite(homeGoals) ? homeGoals : 0) + (Number.isFinite(awayGoals) ? awayGoals : 0);
+
+  const getStatNum = (competitor: any, names: string[], abbrs: string[] = []): number | undefined => {
+    const stats: any[] = competitor?.statistics || [];
+    const found = stats.find(
+      (s: any) =>
+        names.includes(String(s.name || '')) ||
+        abbrs.includes(String(s.abbreviation || ''))
+    );
+    if (!found) return undefined;
+    const val = Number(found.displayValue ?? found.value);
+    return Number.isFinite(val) ? val : undefined;
+  };
+
+  const homeCorners = getStatNum(homeComp, ['wonCorners', 'corners'], ['CW', 'COR']);
+  const awayCorners = getStatNum(awayComp, ['wonCorners', 'corners'], ['CW', 'COR']);
+  const totalCorners =
+    homeCorners !== undefined || awayCorners !== undefined
+      ? (homeCorners ?? 0) + (awayCorners ?? 0)
+      : undefined;
+
+  const homeYC = getStatNum(homeComp, ['yellowCards'], ['YC']);
+  const awayYC = getStatNum(awayComp, ['yellowCards'], ['YC']);
+  const homeRC = getStatNum(homeComp, ['redCards'], ['RC']);
+  const awayRC = getStatNum(awayComp, ['redCards'], ['RC']);
+
+  // Also inspect comp.details array for yellowCard / redCard events (ESPN standard for soccer scoreboard)
+  const details: any[] = comp?.details || [];
+  const detailYellows = details.filter((d: any) => d.yellowCard === true).length;
+  const detailReds = details.filter((d: any) => d.redCard === true).length;
+
+  let yellowCards: number | undefined;
+  let redCards: number | undefined;
+  let totalCards: number | undefined;
+
+  if (homeYC !== undefined || awayYC !== undefined || homeRC !== undefined || awayRC !== undefined) {
+    yellowCards = (homeYC ?? 0) + (awayYC ?? 0);
+    redCards = (homeRC ?? 0) + (awayRC ?? 0);
+    totalCards = yellowCards + redCards;
+  } else if (details.length > 0 || isEspnEventFinished(event) || isEspnEventLive(event)) {
+    yellowCards = detailYellows;
+    redCards = detailReds;
+    totalCards = detailYellows + detailReds;
+  }
+
+  const homeSOG = getStatNum(homeComp, ['shotsOnTarget'], ['SOG']);
+  const awaySOG = getStatNum(awayComp, ['shotsOnTarget'], ['SOG']);
+  const shotsOnTarget =
+    homeSOG !== undefined || awaySOG !== undefined ? (homeSOG ?? 0) + (awaySOG ?? 0) : undefined;
+
+  const homeFouls = getStatNum(homeComp, ['foulsCommitted'], ['FC']);
+  const awayFouls = getStatNum(awayComp, ['foulsCommitted'], ['FC']);
+  const foulsCommitted =
+    homeFouls !== undefined || awayFouls !== undefined ? (homeFouls ?? 0) + (awayFouls ?? 0) : undefined;
+
+  return {
+    homeGoals: Number.isFinite(homeGoals) ? homeGoals : 0,
+    awayGoals: Number.isFinite(awayGoals) ? awayGoals : 0,
+    totalGoals,
+    homeCorners,
+    awayCorners,
+    totalCorners,
+    yellowCards,
+    redCards,
+    totalCards,
+    shotsOnTarget,
+    foulsCommitted,
+  };
+}
+
 export function transformDirectEspnEvent(
   event: any,
   league: (typeof LEAGUES_CONFIG)[0],
@@ -266,14 +415,20 @@ export function transformDirectEspnEvent(
   const homeStanding = standings[homeName.toLowerCase()] || {};
   const awayStanding = standings[awayName.toLowerCase()] || {};
 
-  const statusType = event.status?.type?.name || '';
-  const statusDetail = event.status?.type?.detail || event.status?.type?.description || '';
-  const isCompleted = event.status?.type?.completed === true || statusType === 'STATUS_FULL_TIME';
-  const isLive = statusType === 'STATUS_IN_PROGRESS' || statusType === 'STATUS_HALFTIME';
+  const statusObj = event.status || comp?.status;
+  const statusDetail =
+    statusObj?.type?.shortDetail ||
+    statusObj?.type?.detail ||
+    statusObj?.type?.description ||
+    '';
+  const isCompleted = isEspnEventFinished(event);
+  const isLive = isEspnEventLive(event);
 
   let status: 'scheduled' | 'live' | 'finished' = 'scheduled';
   if (isCompleted) status = 'finished';
   else if (isLive) status = 'live';
+
+  const matchStats = extractEspnMatchStats(event, homeComp, awayComp);
 
   const homeStats = {
     id: homeComp?.id || 'home',
@@ -340,20 +495,118 @@ export function transformDirectEspnEvent(
     date: event.date,
     status,
     statusDisplay: statusDetail || (status === 'live' ? 'EN JUEGO' : 'PROGRAMADO'),
-    clock: event.status?.displayClock,
+    clock: statusObj?.displayClock || (isLive ? statusDetail || 'EN VIVO' : undefined),
     homeTeam: homeStats,
     awayTeam: awayStats,
     homeScore: homeComp?.score !== undefined ? Number(homeComp.score) : undefined,
     awayScore: awayComp?.score !== undefined ? Number(awayComp.score) : undefined,
     odds: oddsList,
     venue: comp?.venue?.fullName,
+    matchStats,
   };
+}
+
+/**
+ * Timezone-aware date check: matches occurring on the current date in User Local Timezone,
+ * America/Bogota (Colombia), or UTC, or within the active matchday window.
+ */
+export function isMatchToday(dateStr: string): boolean {
+  if (!dateStr) return false;
+  const matchDate = new Date(dateStr);
+  if (isNaN(matchDate.getTime())) return false;
+  const now = new Date();
+
+  // 1. Same Local date (browser timezone)
+  const isSameLocal =
+    matchDate.getFullYear() === now.getFullYear() &&
+    matchDate.getMonth() === now.getMonth() &&
+    matchDate.getDate() === now.getDate();
+
+  // 2. Same Colombia date (America/Bogota)
+  try {
+    const bogotaFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Bogota',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    if (bogotaFmt.format(matchDate) === bogotaFmt.format(now)) {
+      return true;
+    }
+  } catch {
+    // ignore if timezone unsupported
+  }
+
+  // 3. Same UTC date
+  const isSameUTC =
+    matchDate.getUTCFullYear() === now.getUTCFullYear() &&
+    matchDate.getUTCMonth() === now.getUTCMonth() &&
+    matchDate.getUTCDate() === now.getUTCDate();
+
+  if (isSameLocal || isSameUTC) return true;
+
+  // 4. Active matchday window (-18 hours for matches completed earlier today to +18 hours)
+  const diffHours = (matchDate.getTime() - now.getTime()) / (1000 * 60 * 60);
+  return diffHours >= -18 && diffHours <= 18;
+}
+
+/**
+ * Strict validation: ensures the teams strictly belong to the competition being played.
+ * Eliminates ghost/test fixtures from ESPN like "Lech Poznan vs Sunderland" in Europa League or "NK Celje vs RB Salzburg".
+ */
+export function isValidMatchForCompetition(
+  homeName: string,
+  awayName: string,
+  leagueId: LeagueId
+): boolean {
+  const h = (homeName || '').toLowerCase();
+  const a = (awayName || '').toLowerCase();
+
+  // Rule 3: Ghost/simulation pairings explicitly flagged by user
+  if (
+    (h.includes('sunderland') && a.includes('lech poznan')) ||
+    (h.includes('lech poznan') && a.includes('sunderland')) ||
+    (h.includes('celje') && a.includes('salzburg')) ||
+    (h.includes('salzburg') && a.includes('celje'))
+  ) {
+    return false;
+  }
+
+  // Sunderland is in English Championship (eng.2), strictly not in UEFA European competitions
+  if (
+    (h.includes('sunderland') || a.includes('sunderland')) &&
+    (leagueId === 'uefa.europa' || leagueId === 'uefa.champions')
+  ) {
+    return false;
+  }
+
+  // NK Celje is in Slovenia / Conference League, strictly not in UEFA Europa League
+  if ((h.includes('celje') || a.includes('celje')) && leagueId === 'uefa.europa') {
+    return false;
+  }
+
+  // Domestic league cross-contamination checks
+  if (leagueId === 'eng.1') {
+    const nonPLClubs = ['lech poznan', 'celje', 'levante', 'stuttgart', 'monza', 'torino', 'brest'];
+    if (nonPLClubs.some((c) => h.includes(c) || a.includes(c))) return false;
+  }
+
+  if (leagueId === 'esp.1') {
+    const nonLaLiga = ['sunderland', 'lech poznan', 'celje', 'monza', 'torino', 'brest', 'stuttgart'];
+    if (nonLaLiga.some((c) => h.includes(c) || a.includes(c))) return false;
+  }
+
+  return true;
 }
 
 /**
  * Directly fetches soccer scoreboard from ESPN public APIs.
  * This runs directly in the browser with 0 CORS issues, providing
  * 100% uptime even when deployed to static Vercel, Netlify, or GitHub Pages.
+ * 
+ * STRICT RULE 3:
+ * - Only includes matches of the CURRENT DATE (today) or actively live.
+ * - Validates that competitors strictly belong to the target competition.
  */
 export async function fetchMatchesDirectlyFromEspn(
   leagueFilter: LeagueId | 'all' = 'all'
@@ -368,46 +621,33 @@ export async function fetchMatchesDirectlyFromEspn(
   await Promise.all(
     leaguesToFetch.map(async (league) => {
       try {
-        const standings = await fetchDirectStandings(league.id);
+        const espnSlug = league.id === 'copa.libertadores' ? 'conmebol.libertadores' : league.id;
+        const standings = await fetchDirectStandings(espnSlug);
         const sbRes = await fetch(
-          `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.id}/scoreboard`
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard`
         );
         if (!sbRes.ok) return;
 
         const sbData = await sbRes.json();
-        const eventsList = [...(sbData.events || [])];
+        const rawEvents = sbData.events || [];
 
-        const calendar = sbData.leagues?.[0]?.calendar || [];
-        if (eventsList.length < 5 && calendar.length > 0) {
-          const todayMs = Date.now();
-          const upcomingDates = calendar
-            .filter((d: string) => {
-              const diff = new Date(d).getTime() - todayMs;
-              return diff >= 0 && diff <= 6 * 86400 * 1000;
-            })
-            .slice(0, 3);
+        // STRICT FILTER 1: Only matches on CURRENT DATE or LIVE (in/1H/2H/HT/etc.)
+        const todayEvents = rawEvents.filter((ev: any) => {
+          return isEspnEventLive(ev) || isMatchToday(ev.date);
+        });
 
-          for (const uDate of upcomingDates) {
-            const dStr = uDate.slice(0, 10).replace(/-/g, '');
-            try {
-              const uRes = await fetch(
-                `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.id}/scoreboard?dates=${dStr}`
-              );
-              if (uRes.ok) {
-                const uData = await uRes.json();
-                (uData.events || []).forEach((ev: any) => {
-                  if (!eventsList.some((e) => e.id === ev.id)) {
-                    eventsList.push(ev);
-                  }
-                });
-              }
-            } catch {
-              // ignore
-            }
+        for (const ev of todayEvents) {
+          const competitors = ev.competitions?.[0]?.competitors || [];
+          const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
+          const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
+          const homeName = homeComp?.team?.displayName || homeComp?.team?.name || '';
+          const awayName = awayComp?.team?.displayName || awayComp?.team?.name || '';
+
+          // STRICT FILTER 2: Competition validity check
+          if (!isValidMatchForCompetition(homeName, awayName, league.id)) {
+            continue;
           }
-        }
 
-        for (const ev of eventsList) {
           allMatches.push(transformDirectEspnEvent(ev, league, standings));
         }
       } catch (err) {

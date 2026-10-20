@@ -3,23 +3,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
-  CheckCircle2,
   Cloud,
   Coins,
-  Database,
   ExternalLink,
   Globe,
   Key,
-  Radio,
   Save,
   Settings,
-  ShieldCheck,
   Zap,
 } from 'lucide-react';
 import { BankrollSettings } from '../../types/football';
+import {
+  CURRENCY_OPTIONS,
+  SupportedCurrency,
+  useCurrency,
+} from '../../context/CurrencyContext';
 
 interface SettingsTabProps {
   bankroll: BankrollSettings;
@@ -38,14 +39,52 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   currentUserEmail,
   onOpenFirebaseModal,
 }) => {
-  const [tempBankroll, setTempBankroll] = useState<BankrollSettings>({ ...bankroll });
+  const { currency, setCurrency, formatCurrency } = useCurrency();
+  const [tempBankroll, setTempBankroll] = useState<BankrollSettings>({
+    ...bankroll,
+    currency: currency || bankroll.currency || 'COP',
+  });
   const [tempApiKey, setTempApiKey] = useState<string>(oddsApiKey);
   const [savedFeedback, setSavedFeedback] = useState<string>('');
   const [isTestingKey, setIsTestingKey] = useState<boolean>(false);
   const [keyStatus, setKeyStatus] = useState<{ ok?: boolean; message?: string } | null>(null);
 
+  useEffect(() => {
+    setTempBankroll((prev) => ({
+      ...prev,
+      totalBankroll: bankroll.totalBankroll,
+      kellyFractionMultiplier: bankroll.kellyFractionMultiplier,
+      currency,
+    }));
+  }, [bankroll.totalBankroll, bankroll.kellyFractionMultiplier, currency]);
+
+  const handleCurrencyChange = (nextCurrency: SupportedCurrency) => {
+    setCurrency(nextCurrency);
+    // Adjust bankroll scale automatically if switching from default 1000 EUR/USD to COP or vice versa
+    let adjustedTotal = tempBankroll.totalBankroll;
+    if (nextCurrency === 'COP' && adjustedTotal <= 10000) {
+      adjustedTotal = 1500000;
+    } else if ((nextCurrency === 'USD' || nextCurrency === 'EUR') && adjustedTotal >= 100000) {
+      adjustedTotal = 1500;
+    }
+
+    const updatedBankroll: BankrollSettings = {
+      ...tempBankroll,
+      totalBankroll: adjustedTotal,
+      currency: nextCurrency,
+    };
+    setTempBankroll(updatedBankroll);
+    onSaveBankroll(updatedBankroll);
+    setSavedFeedback(`Moneda global actualizada a ${nextCurrency}`);
+    setTimeout(() => setSavedFeedback(''), 2500);
+  };
+
   const handleSave = () => {
-    onSaveBankroll(tempBankroll);
+    const updated: BankrollSettings = {
+      ...tempBankroll,
+      currency,
+    };
+    onSaveBankroll(updated);
     onSaveOddsApiKey(tempApiKey);
     setSavedFeedback('Ajustes guardados correctamente');
     setTimeout(() => setSavedFeedback(''), 2500);
@@ -83,6 +122,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
   };
 
+  const quickPresets =
+    currency === 'COP'
+      ? [500000, 1500000, 3000000, 5000000]
+      : [500, 1500, 3000, 5000];
+
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
       {/* Header */}
@@ -93,7 +137,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </h2>
 
         <div className="flex items-center gap-2">
-          {savedFeedback && <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{savedFeedback}</span>}
+          {savedFeedback && (
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+              {savedFeedback}
+            </span>
+          )}
           <button
             onClick={handleSave}
             className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-xs"
@@ -104,7 +152,149 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
-      {/* SECTION 1: FUENTES DE DATOS REALES EN TIEMPO REAL (100% TRANSPARENCIA) */}
+      {/* SECTION 1: BANCA, MONEDA REGIONAL (COP, USD, EUR) Y SINCRONIZACIÓN */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Bankroll & Global Currency Settings */}
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+              <Coins className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+              <span>Moneda Global, Capital & Kelly</span>
+            </div>
+            <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+              Activa: {currency} ({formatCurrency(tempBankroll.totalBankroll)})
+            </span>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            {/* Global Currency Selector */}
+            <div className="space-y-1.5">
+              <label className="text-slate-600 dark:text-slate-400 font-medium block">
+                Moneda del Sistema (Reflejada en Picks, Historial y Simulador)
+              </label>
+              <select
+                value={currency}
+                onChange={(e) => handleCurrencyChange(e.target.value as SupportedCurrency)}
+                className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-semibold text-slate-900 dark:text-white text-xs outline-none focus:border-emerald-500 cursor-pointer"
+              >
+                {CURRENCY_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label} — Ej: {opt.example}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                {CURRENCY_OPTIONS.map((opt) => {
+                  const isSelected = currency === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => handleCurrencyChange(opt.code)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-left transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300 font-bold'
+                          : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="font-mono text-xs font-bold">{opt.code}</div>
+                      <div className="text-[10px] opacity-80 truncate">{opt.example}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Total Bankroll Input */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="text-slate-600 dark:text-slate-400 font-medium">
+                  Banca Total ({currency})
+                </label>
+                <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                  {formatCurrency(tempBankroll.totalBankroll)}
+                </span>
+              </div>
+              <input
+                type="number"
+                min="10"
+                step={currency === 'COP' ? 50000 : 50}
+                value={tempBankroll.totalBankroll}
+                onChange={(e) => {
+                  const nextVal = Number(e.target.value);
+                  const nextBankroll = { ...tempBankroll, totalBankroll: nextVal, currency };
+                  setTempBankroll(nextBankroll);
+                }}
+                className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-slate-900 dark:text-white text-sm font-bold outline-none focus:border-emerald-500"
+              />
+              <div className="flex flex-wrap items-center gap-1 pt-1">
+                {quickPresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      const updated = { ...tempBankroll, totalBankroll: preset, currency };
+                      setTempBankroll(updated);
+                      onSaveBankroll(updated);
+                    }}
+                    className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/20 text-[10px] font-mono text-slate-700 dark:text-slate-300 transition cursor-pointer"
+                  >
+                    {formatCurrency(preset)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-slate-600 dark:text-slate-400 font-medium">Criterio Kelly Fraccional</label>
+              <select
+                value={tempBankroll.kellyFractionMultiplier}
+                onChange={(e) =>
+                  setTempBankroll({ ...tempBankroll, kellyFractionMultiplier: Number(e.target.value) })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs outline-none"
+              >
+                <option value={0.125}>1/8 Kelly (Conservador)</option>
+                <option value={0.25}>1/4 Kelly (Recomendado)</option>
+                <option value={0.333}>1/3 Kelly (Moderado)</option>
+                <option value={0.5}>1/2 Kelly (Agresivo)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Cloud Sync by Email */}
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+            <Cloud className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+            <span>Sincronización en la Nube (Firestore)</span>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <div className="text-slate-500 dark:text-slate-400 text-[11px]">Correo conectado</div>
+                <div className="font-bold text-slate-900 dark:text-white mt-0.5 font-mono text-xs">
+                  {currentUserEmail || 'No conectado'}
+                </div>
+              </div>
+              <button
+                onClick={onOpenFirebaseModal}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-medium text-xs transition cursor-pointer shadow-xs"
+              >
+                {currentUserEmail ? 'Cambiar Correo' : 'Conectar Correo'}
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Puedes sincronizar con cualquier correo electrónico sin contraseñas ni inicios de sesión de terceros. Los datos se persisten en Google Cloud Firestore y en almacenamiento local.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION 2: FUENTES DE DATOS REALES EN TIEMPO REAL (100% TRANSPARENCIA) */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
         <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2">
@@ -130,13 +320,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono font-semibold">Oficial REST</span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              Datos oficiales de torneos, partidos, marcadores en directo, minutos de juego, xG medio, tarjetas y clasificaciones.
+              Datos oficiales de torneos, partidos, marcadores en directo, minutos de juego, xG medio, córners, tarjetas y clasificaciones.
             </p>
             <div className="pt-1 font-mono text-[10px] text-slate-500 space-y-0.5">
-              <div>• Premier League: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../eng.1/scoreboard</span></div>
-              <div>• LaLiga Santander: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../esp.1/scoreboard</span></div>
+              <div>• Liga BetPlay Colombia: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../col.1/scoreboard</span></div>
+              <div>• Premier League & LaLiga: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../eng.1 & esp.1</span></div>
               <div>• Champions League: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../uefa.champions/scoreboard</span></div>
-              <div>• Serie A & Bundesliga: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../ita.1 & ger.1</span></div>
+              <div>• Copa Libertadores & Liga MX: <span className="text-slate-700 dark:text-slate-300">site.api.espn.com/.../conmebol.libertadores & mex.1</span></div>
             </div>
           </div>
 
@@ -154,14 +344,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </p>
             <div className="pt-1 font-mono text-[10px] text-slate-500 space-y-0.5">
               <div>• Proveedor: <span className="text-slate-700 dark:text-slate-300">api.the-odds-api.com/v4/sports/...</span></div>
-              <div>• Mercados sincronizados: <span className="text-slate-700 dark:text-slate-300">1X2, Over/Under 2.5, BTTS, Doble Oportunidad</span></div>
+              <div>• Mercados sincronizados: <span className="text-slate-700 dark:text-slate-300">1X2, Over/Under 2.5, BTTS, Hándicap Asiático</span></div>
               <div>• Margen Sharp: <span className="text-slate-700 dark:text-slate-300">Desmargenado bivariado de Pinnacle (2.0% - 2.8%)</span></div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* SECTION 2: THE ODDS API KEY INPUT & VERIFICATION */}
+      {/* SECTION 3: THE ODDS API KEY INPUT & VERIFICATION */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 shadow-xs">
         <div className="flex items-center gap-2 pb-1 border-b border-slate-100 dark:border-slate-800">
           <Key className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
@@ -215,90 +405,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <span>Obtener API Key Gratis</span>
               <ExternalLink className="w-3 h-3" />
             </a>
-          </div>
-        </div>
-      </div>
-
-      {/* SECTION 3: BANCA Y SINCRONIZACIÓN */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Bankroll Settings */}
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-            <Coins className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span>Gestión de Capital & Kelly</span>
-          </div>
-
-          <div className="space-y-3 text-xs">
-            <div className="space-y-1">
-              <label className="text-slate-600 dark:text-slate-400 font-medium">Banca Total ({tempBankroll.currency})</label>
-              <input
-                type="number"
-                min="10"
-                step="50"
-                value={tempBankroll.totalBankroll}
-                onChange={(e) =>
-                  setTempBankroll({ ...tempBankroll, totalBankroll: Number(e.target.value) })
-                }
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-slate-900 dark:text-white text-sm font-bold outline-none"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-slate-600 dark:text-slate-400 font-medium">Moneda</label>
-              <input
-                type="text"
-                value={tempBankroll.currency}
-                onChange={(e) =>
-                  setTempBankroll({ ...tempBankroll, currency: e.target.value })
-                }
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-slate-900 dark:text-white text-xs outline-none"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-slate-600 dark:text-slate-400 font-medium">Criterio Kelly Fraccional</label>
-              <select
-                value={tempBankroll.kellyFractionMultiplier}
-                onChange={(e) =>
-                  setTempBankroll({ ...tempBankroll, kellyFractionMultiplier: Number(e.target.value) })
-                }
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs outline-none"
-              >
-                <option value={0.125}>1/8 Kelly (Conservador)</option>
-                <option value={0.25}>1/4 Kelly (Recomendado)</option>
-                <option value={0.333}>1/3 Kelly (Moderado)</option>
-                <option value={0.5}>1/2 Kelly (Agresivo)</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {/* Cloud Sync by Email */}
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-            <Cloud className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span>Sincronización en la Nube (Firestore)</span>
-          </div>
-
-          <div className="space-y-3 text-xs">
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <div className="text-slate-500 dark:text-slate-400 text-[11px]">Correo conectado</div>
-                <div className="font-bold text-slate-900 dark:text-white mt-0.5 font-mono text-xs">
-                  {currentUserEmail || 'No conectado'}
-                </div>
-              </div>
-              <button
-                onClick={onOpenFirebaseModal}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-medium text-xs transition cursor-pointer shadow-xs"
-              >
-                {currentUserEmail ? 'Cambiar Correo' : 'Conectar Correo'}
-              </button>
-            </div>
-
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              Puedes sincronizar con cualquier correo electrónico sin contraseñas ni inicios de sesión de terceros. Los datos se persisten en Google Cloud Firestore.
-            </p>
           </div>
         </div>
       </div>

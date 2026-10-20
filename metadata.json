@@ -1,0 +1,8 @@
+{
+  "name": "Remix Football Quantitative ",
+  "description": "Terminal cuantitativo de análisis probabilístico de fútbol con modelo supervisado Dixon-Coles, benchmark Pinnacle desmargenado y gestión Kelly 1/4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

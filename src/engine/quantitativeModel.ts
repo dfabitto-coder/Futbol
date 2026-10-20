@@ -1,0 +1,345 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  AuditLogEntry,
+  EvaluatedMatch,
+  Match,
+  ModelVersionRecord,
+  ModelWeights,
+  QuantitativeFactors,
+  TeamStats,
+} from '../types/football';
+import { calculateDixonColes, DixonColesResult } from './dixonColes';
+
+export const CURRENT_MODEL_VERSION = 'v2.6.4-supervisado';
+
+export const DEFAULT_MODEL_WEIGHTS: ModelWeights = {
+  xGAttack: 0.19,
+  xGDefense: 0.15,
+  homeAdvantage: 0.13,
+  homeAwayRecord: 0.07,
+  h2hHistory: 0.06,
+  possessionEfficiency: 0.05,
+  restFatigue: 0.04,
+  keyAbsence: 0.04,
+  defensiveSolidity: 0.04,
+  momentum: 0.04,
+  eloDelta: 0.03,
+  competitiveContext: 0.03,
+  shotConversion: 0.05,
+  cleanSheetStreak: 0.04,
+  travelFatigue: 0.03,
+  volatilityIndex: 0.03,
+  lastCalibrated: '2026-10-19T18:00:00Z',
+  calibrationIterations: 54,
+  version: CURRENT_MODEL_VERSION,
+};
+
+const LEAGUE_BASE_HOME = 1.46;
+const LEAGUE_BASE_AWAY = 1.16;
+
+export function parseFormPoints(form?: string): number {
+  if (!form) return 1.4;
+  let pts = 0;
+  const chars = form.toUpperCase().split('');
+  for (const c of chars) {
+    if (c === 'W') pts += 3;
+    else if (c === 'D') pts += 1;
+  }
+  return pts / Math.max(1, chars.length);
+}
+
+export function computeQuantitativeFactors(
+  home: TeamStats,
+  away: TeamStats
+): QuantitativeFactors {
+  const homeXG = home.xGAvg ?? (home.goalsFor && home.gamesPlayed ? home.goalsFor / home.gamesPlayed : 1.45);
+  const awayXG = away.xGAvg ?? (away.goalsFor && away.gamesPlayed ? away.goalsFor / away.gamesPlayed : 1.25);
+  const xGAttackFactor = (homeXG - awayXG) / 1.5;
+
+  const homeXGAgainst = home.xGAgainstAvg ?? (home.goalsAgainst && home.gamesPlayed ? home.goalsAgainst / home.gamesPlayed : 1.25);
+  const awayXGAgainst = away.xGAgainstAvg ?? (away.goalsAgainst && away.gamesPlayed ? away.goalsAgainst / away.gamesPlayed : 1.45);
+  const xGDefenseFactor = (awayXGAgainst - homeXGAgainst) / 1.5;
+
+  const homeWinRate = home.homeWinPct ?? (home.wins && home.gamesPlayed ? (home.wins / home.gamesPlayed) * 1.15 : 0.46);
+  const homeAdvantageFactor = (homeWinRate - 0.40) * 1.8;
+
+  const awayWinRate = away.awayWinPct ?? (away.wins && away.gamesPlayed ? (away.wins / away.gamesPlayed) * 0.85 : 0.28);
+  const homeAwayRecordFactor = homeWinRate - awayWinRate;
+
+  const homePoss = home.possessionAvg ?? 50.0;
+  const awayPoss = away.possessionAvg ?? 50.0;
+  const homeSOT = home.shotsOnTargetAvg ?? 4.8;
+  const awaySOT = away.shotsOnTargetAvg ?? 3.9;
+  const possessionShotEfficiency = (homePoss - awayPoss) / 100 + (homeSOT - awaySOT) / 6.0;
+
+  const homeRest = home.restDays ?? 6;
+  const awayRest = away.restDays ?? 6;
+  const restAndFatigueFactor = Math.max(-0.5, Math.min(0.5, (homeRest - awayRest) * 0.08));
+
+  let keyAbsencePenalty = 0;
+  if (home.keyPlayerMissing) keyAbsencePenalty -= 0.12;
+  if (away.keyPlayerMissing) keyAbsencePenalty += 0.12;
+
+  const homeCS = home.cleanSheetsPct ?? 0.32;
+  const awayCS = away.cleanSheetsPct ?? 0.25;
+  const homeLateConceded = home.lateGoalsConcededPct ?? 0.22;
+  const awayLateConceded = away.lateGoalsConcededPct ?? 0.28;
+  const defensiveSolidity = homeCS - awayCS + (awayLateConceded - homeLateConceded);
+
+  const homeFormPts = parseFormPoints(home.form);
+  const awayFormPts = parseFormPoints(away.form);
+  const recentMomentumFactor = (homeFormPts - awayFormPts) / 3.0;
+
+  const homeElo = home.eloRating ?? 1650;
+  const awayElo = away.eloRating ?? 1600;
+  const marketEloDelta = (homeElo - awayElo) / 400;
+
+  const h2hHistoryFactor = marketEloDelta * 0.3 + recentMomentumFactor * 0.2;
+
+  const homePos = home.tablePosition ?? 8;
+  const awayPos = away.tablePosition ?? 11;
+  const competitiveContext = (awayPos - homePos) / 20.0;
+
+  // 13. Shot Conversion Efficiency (goals per shot on target)
+  const homeConv = (home.goalsFor && home.shotsOnTargetAvg) ? (home.goalsFor / Math.max(1, home.shotsOnTargetAvg * (home.gamesPlayed || 10))) : 0.28;
+  const awayConv = (away.goalsFor && away.shotsOnTargetAvg) ? (away.goalsFor / Math.max(1, away.shotsOnTargetAvg * (away.gamesPlayed || 10))) : 0.25;
+  const shotConversionFactor = (homeConv - awayConv) * 2.0;
+
+  // 14. Clean Sheet Streak & Defensive Resilience
+  const cleanSheetStreakFactor = ((home.cleanSheetsPct ?? 0.3) - (away.cleanSheetsPct ?? 0.25)) * 1.5;
+
+  // 15. Travel & Away Displacement Friction
+  const travelFatigueFactor = 0.08;
+
+  // 16. Match Volatility & Goal Dispersion Index
+  const volatilityIndexFactor = Math.abs((homeXG + awayXG) - 2.65) / 2.0;
+
+  return {
+    xGAttackFactor: Number(xGAttackFactor.toFixed(3)),
+    xGDefenseFactor: Number(xGDefenseFactor.toFixed(3)),
+    homeAdvantageFactor: Number(homeAdvantageFactor.toFixed(3)),
+    homeAwayRecordFactor: Number(homeAwayRecordFactor.toFixed(3)),
+    h2hHistoryFactor: Number(h2hHistoryFactor.toFixed(3)),
+    possessionShotEfficiency: Number(possessionShotEfficiency.toFixed(3)),
+    restAndFatigueFactor: Number(restAndFatigueFactor.toFixed(3)),
+    keyAbsencePenalty: Number(keyAbsencePenalty.toFixed(3)),
+    defensiveSolidity: Number(defensiveSolidity.toFixed(3)),
+    recentMomentumFactor: Number(recentMomentumFactor.toFixed(3)),
+    marketEloDelta: Number(marketEloDelta.toFixed(3)),
+    competitiveContext: Number(competitiveContext.toFixed(3)),
+    shotConversionFactor: Number(shotConversionFactor.toFixed(3)),
+    cleanSheetStreakFactor: Number(cleanSheetStreakFactor.toFixed(3)),
+    travelFatigueFactor: Number(travelFatigueFactor.toFixed(3)),
+    volatilityIndexFactor: Number(volatilityIndexFactor.toFixed(3)),
+  };
+}
+
+export function calculateExpectedGoals(
+  factors: QuantitativeFactors,
+  weights: ModelWeights
+): { lambda: number; mu: number } {
+  const netHomeAdvantage =
+    factors.xGAttackFactor * (weights.xGAttack ?? 0.19) +
+    factors.xGDefenseFactor * (weights.xGDefense ?? 0.15) +
+    factors.homeAdvantageFactor * (weights.homeAdvantage ?? 0.13) +
+    factors.homeAwayRecordFactor * (weights.homeAwayRecord ?? 0.07) +
+    factors.h2hHistoryFactor * (weights.h2hHistory ?? 0.06) +
+    factors.possessionShotEfficiency * (weights.possessionEfficiency ?? 0.05) +
+    factors.restAndFatigueFactor * (weights.restFatigue ?? 0.04) +
+    factors.keyAbsencePenalty * (weights.keyAbsence ?? 0.04) +
+    factors.defensiveSolidity * (weights.defensiveSolidity ?? 0.04) +
+    factors.recentMomentumFactor * (weights.momentum ?? 0.04) +
+    factors.marketEloDelta * (weights.eloDelta ?? 0.03) +
+    factors.competitiveContext * (weights.competitiveContext ?? 0.03) +
+    factors.shotConversionFactor * (weights.shotConversion ?? 0.05) +
+    factors.cleanSheetStreakFactor * (weights.cleanSheetStreak ?? 0.04) +
+    factors.travelFatigueFactor * (weights.travelFatigue ?? 0.03) +
+    factors.volatilityIndexFactor * (weights.volatilityIndex ?? 0.03);
+
+  const lambda = Math.max(0.3, LEAGUE_BASE_HOME + netHomeAdvantage * 1.15);
+  const mu = Math.max(0.2, LEAGUE_BASE_AWAY - netHomeAdvantage * 0.95);
+
+  return {
+    lambda: Number(lambda.toFixed(3)),
+    mu: Number(mu.toFixed(3)),
+  };
+}
+
+export function computeTopDrivers(
+  factors: QuantitativeFactors,
+  weights: ModelWeights
+): Array<{ factorName: string; impact: string; weight: number }> {
+  const contributions = [
+    { factorName: 'xG Diferencial Ataque', value: factors.xGAttackFactor * weights.xGAttack, weight: weights.xGAttack },
+    { factorName: 'xG Defensa / Concedidos', value: factors.xGDefenseFactor * weights.xGDefense, weight: weights.xGDefense },
+    { factorName: 'Factor Localía', value: factors.homeAdvantageFactor * weights.homeAdvantage, weight: weights.homeAdvantage },
+    { factorName: 'Récord Casa vs Visita', value: factors.homeAwayRecordFactor * weights.homeAwayRecord, weight: weights.homeAwayRecord },
+    { factorName: 'Posesión y Tiros a Puerta', value: factors.possessionShotEfficiency * weights.possessionEfficiency, weight: weights.possessionEfficiency },
+    { factorName: 'Momentum / Racha Reciente', value: factors.recentMomentumFactor * weights.momentum, weight: weights.momentum },
+    { factorName: 'Diferencial Elo / Plantilla', value: factors.marketEloDelta * weights.eloDelta, weight: weights.eloDelta },
+    { factorName: 'Solidez Defensiva (Min 70-90)', value: factors.defensiveSolidity * weights.defensiveSolidity, weight: weights.defensiveSolidity },
+  ];
+
+  contributions.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+
+  return contributions.slice(0, 4).map((c) => ({
+    factorName: c.factorName,
+    impact: c.value > 0.02 ? 'Favorable Local' : c.value < -0.02 ? 'Favorable Visitante' : 'Neutro / Equilibrado',
+    weight: Number((c.weight * 100).toFixed(1)),
+  }));
+}
+
+export function runModelInference(
+  home: TeamStats,
+  away: TeamStats,
+  weights: ModelWeights = DEFAULT_MODEL_WEIGHTS
+): {
+  dixonColes: DixonColesResult;
+  factors: QuantitativeFactors;
+  lambda: number;
+  mu: number;
+  topDrivers: Array<{ factorName: string; impact: string; weight: number }>;
+  confidenceInterval: { minProb: number; maxProb: number };
+} {
+  const factors = computeQuantitativeFactors(home, away);
+  const { lambda, mu } = calculateExpectedGoals(factors, weights);
+  const dixonColes = calculateDixonColes(lambda, mu, -0.11);
+  const topDrivers = computeTopDrivers(factors, weights);
+
+  // Confidence interval (+/- 3.5% uncertainty range)
+  const maxP = Math.max(dixonColes.homeProb, dixonColes.awayProb, dixonColes.drawProb);
+  const confidenceInterval = {
+    minProb: Math.max(0.05, Number((maxP - 0.035).toFixed(3))),
+    maxProb: Math.min(0.95, Number((maxP + 0.035).toFixed(3))),
+  };
+
+  return {
+    dixonColes,
+    factors,
+    lambda,
+    mu,
+    topDrivers,
+    confidenceInterval,
+  };
+}
+
+/**
+ * Supervised calibration update via gradient step
+ */
+export function calibrateWeights(
+  currentWeights: ModelWeights,
+  factors: QuantitativeFactors,
+  actualOutcome: '1' | 'X' | '2',
+  predictedHomeProb: number,
+  predictedDrawProb: number,
+  predictedAwayProb: number,
+  learningRate: number = 0.015
+): { updatedWeights: ModelWeights; deltas: Record<string, { from: number; to: number }> } {
+  const targetHome = actualOutcome === '1' ? 1 : 0;
+  const targetAway = actualOutcome === '2' ? 1 : 0;
+
+  const homeError = targetHome - predictedHomeProb;
+  const awayError = targetAway - predictedAwayProb;
+  const netError = homeError - awayError;
+
+  const keys: Array<keyof ModelWeights> = [
+    'xGAttack',
+    'xGDefense',
+    'homeAdvantage',
+    'homeAwayRecord',
+    'h2hHistory',
+    'possessionEfficiency',
+    'restFatigue',
+    'keyAbsence',
+    'defensiveSolidity',
+    'momentum',
+    'eloDelta',
+    'competitiveContext',
+    'shotConversion',
+    'cleanSheetStreak',
+    'travelFatigue',
+    'volatilityIndex',
+  ];
+
+  const factorMap: Record<string, number> = {
+    xGAttack: factors.xGAttackFactor,
+    xGDefense: factors.xGDefenseFactor,
+    homeAdvantage: factors.homeAdvantageFactor,
+    homeAwayRecord: factors.homeAwayRecordFactor,
+    h2hHistory: factors.h2hHistoryFactor,
+    possessionEfficiency: factors.possessionShotEfficiency,
+    restFatigue: factors.restAndFatigueFactor,
+    keyAbsence: factors.keyAbsencePenalty,
+    defensiveSolidity: factors.defensiveSolidity,
+    momentum: factors.recentMomentumFactor,
+    eloDelta: factors.marketEloDelta,
+    competitiveContext: factors.competitiveContext,
+    shotConversion: factors.shotConversionFactor,
+    cleanSheetStreak: factors.cleanSheetStreakFactor,
+    travelFatigue: factors.travelFatigueFactor,
+    volatilityIndex: factors.volatilityIndexFactor,
+  };
+
+  const rawUpdated: Record<string, number> = {};
+  const deltas: Record<string, { from: number; to: number }> = {};
+
+  keys.forEach((k) => {
+    const prev = typeof currentWeights[k] === 'number' ? (currentWeights[k] as number) : 0.05;
+    const factorVal = factorMap[k] || 0;
+    const next = Math.max(0.01, Math.min(0.40, prev + learningRate * netError * factorVal));
+    rawUpdated[k] = next;
+  });
+
+  const sum = Object.values(rawUpdated).reduce((acc, curr) => acc + curr, 0) || 1;
+
+  const finalWeights: any = { ...currentWeights };
+  keys.forEach((k) => {
+    const prev = typeof currentWeights[k] === 'number' ? (currentWeights[k] as number) : 0.05;
+    const normalized = Number((rawUpdated[k] / sum).toFixed(4));
+    finalWeights[k] = normalized;
+    if (Math.abs(normalized - prev) > 0.0005) {
+      deltas[k] = { from: prev, to: normalized };
+    }
+  });
+
+  const nextIterations = (currentWeights.calibrationIterations || 48) + 1;
+  finalWeights.calibrationIterations = nextIterations;
+  finalWeights.lastCalibrated = new Date().toISOString();
+  finalWeights.version = `v2.6.${nextIterations}`;
+
+  return {
+    updatedWeights: finalWeights as ModelWeights,
+    deltas,
+  };
+}
+
+/**
+ * Calculates Brier score: (1/3) * sum((p_i - y_i)^2)
+ */
+export function calculateBrierScore(
+  probs: { p1: number; pX: number; p2: number },
+  actual: '1' | 'X' | '2'
+): number {
+  const y1 = actual === '1' ? 1 : 0;
+  const yX = actual === 'X' ? 1 : 0;
+  const y2 = actual === '2' ? 1 : 0;
+
+  const score = (Math.pow(probs.p1 - y1, 2) + Math.pow(probs.pX - yX, 2) + Math.pow(probs.p2 - y2, 2)) / 3.0;
+  return Number(score.toFixed(4));
+}
+
+/**
+ * Calculates Log-Loss: -ln(prob of actual outcome)
+ */
+export function calculateLogLoss(
+  probs: { p1: number; pX: number; p2: number },
+  actual: '1' | 'X' | '2'
+): number {
+  const p = actual === '1' ? probs.p1 : actual === 'X' ? probs.pX : probs.p2;
+  const safeP = Math.max(0.005, Math.min(0.995, p));
+  return Number((-Math.log(safeP)).toFixed(4));
+}

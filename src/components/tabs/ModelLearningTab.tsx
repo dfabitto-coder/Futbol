@@ -1,0 +1,269 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  History,
+  Lock,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
+
+interface ModelLearningTabProps {
+  weights: ModelWeights;
+  versions: ModelVersionRecord[];
+  evaluatedMatches: EvaluatedMatch[];
+  onResetHistory: () => void;
+}
+
+export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
+  weights,
+  evaluatedMatches,
+  onResetHistory,
+}) => {
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
+  const [showWeights, setShowWeights] = useState<boolean>(false);
+  const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
+
+  const totalEvaluated = evaluatedMatches.length;
+  const wonCount = evaluatedMatches.filter((m) => m.status === 'acertado').length;
+  const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
+  const totalPnL = evaluatedMatches.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
+
+  const filteredHistory = evaluatedMatches.filter((m) => {
+    if (historyFilter === 'ACERTADOS' && m.status !== 'acertado') return false;
+    if (historyFilter === 'FALLIDOS' && m.status !== 'fallido') return false;
+    return true;
+  });
+
+  const handleExportJSON = () => {
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(evaluatedMatches, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('download', `historial_${Date.now()}.json`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+  };
+
+  const handleConfirmReset = () => {
+    onResetHistory();
+    setShowResetConfirm(false);
+  };
+
+  const weightEntries = [
+    { key: 'xGAttack', label: 'xG Ataque', weight: weights.xGAttack ?? 0.19 },
+    { key: 'xGDefense', label: 'xG Defensa', weight: weights.xGDefense ?? 0.15 },
+    { key: 'homeAdvantage', label: 'Localía', weight: weights.homeAdvantage ?? 0.13 },
+    { key: 'homeAwayRecord', label: 'Casa vs Visita', weight: weights.homeAwayRecord ?? 0.07 },
+    { key: 'h2hHistory', label: 'Historial H2H', weight: weights.h2hHistory ?? 0.06 },
+    { key: 'possessionEfficiency', label: 'Posesión y Tiros', weight: weights.possessionEfficiency ?? 0.05 },
+    { key: 'restFatigue', label: 'Descanso y Fatiga', weight: weights.restFatigue ?? 0.04 },
+    { key: 'keyAbsence', label: 'Bajas Clave', weight: weights.keyAbsence ?? 0.04 },
+    { key: 'defensiveSolidity', label: 'Solidez Defensiva', weight: weights.defensiveSolidity ?? 0.04 },
+    { key: 'momentum', label: 'Racha Reciente', weight: weights.momentum ?? 0.04 },
+    { key: 'eloDelta', label: 'Rating Elo', weight: weights.eloDelta ?? 0.03 },
+    { key: 'competitiveContext', label: 'Contexto Tabla', weight: weights.competitiveContext ?? 0.03 },
+    { key: 'shotConversion', label: 'Conversión de Tiro', weight: weights.shotConversion ?? 0.05 },
+    { key: 'cleanSheetStreak', label: 'Racha Clean Sheets', weight: weights.cleanSheetStreak ?? 0.04 },
+    { key: 'travelFatigue', label: 'Desplazamiento Visita', weight: weights.travelFatigue ?? 0.03 },
+    { key: 'volatilityIndex', label: 'Índice de Volatilidad', weight: weights.volatilityIndex ?? 0.03 },
+  ];
+
+  return (
+    <div className="space-y-4 text-slate-800 dark:text-slate-200">
+      {/* Header and Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800">
+        <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
+          <History className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+          <span>Historial de Resultados</span>
+        </h2>
+
+        <div className="flex items-center gap-2">
+          {evaluatedMatches.length > 0 && (
+            <button
+              onClick={handleExportJSON}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs cursor-pointer transition shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar</span>
+            </button>
+          )}
+
+          {/* Reset button requested by user */}
+          <button
+            onClick={() => setShowResetConfirm(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-xs cursor-pointer transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Restablecer</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Confirmation Modal for Reset */}
+      {showResetConfirm && (
+        <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/40 space-y-3">
+          <div className="text-xs text-rose-900 dark:text-rose-200 font-semibold">
+            ¿Confirmas que deseas restablecer todo el historial de pronósticos?
+          </div>
+          <p className="text-[11px] text-rose-700 dark:text-rose-400">
+            Se vaciarán las estadísticas acumuladas (tasa de acierto, balance P&L y partidos evaluados).
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleConfirmReset}
+              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs transition cursor-pointer"
+            >
+              Sí, restablecer ahora
+            </button>
+            <button
+              onClick={() => setShowResetConfirm(false)}
+              className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs transition cursor-pointer"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 3 Clean Metrics */}
+      <div className="grid grid-cols-3 gap-3">
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Tasa de Acierto</div>
+          <div className="text-xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+            {totalEvaluated > 0 ? `${hitRate.toFixed(1)}%` : '0.0%'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">{wonCount} de {totalEvaluated}</div>
+        </div>
+
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Balance (P&L)</div>
+          <div className={`text-xl font-mono font-bold mt-1 ${totalPnL >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+            {totalPnL >= 0 ? `+${totalPnL.toFixed(1)}€` : `${totalPnL.toFixed(1)}€`}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Retorno neto</div>
+        </div>
+
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Evaluados</div>
+          <div className="text-xl font-mono font-bold text-slate-900 dark:text-white mt-1">{totalEvaluated}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Partidos cerrados</div>
+        </div>
+      </div>
+
+      {/* Filter and List */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3 shadow-xs">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Registro de Partidos</span>
+
+          <div className="flex rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5 text-xs">
+            <button
+              onClick={() => setHistoryFilter('ALL')}
+              className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                historyFilter === 'ALL'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Todos
+            </button>
+            <button
+              onClick={() => setHistoryFilter('ACERTADOS')}
+              className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                historyFilter === 'ACERTADOS'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-medium'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Acertados
+            </button>
+            <button
+              onClick={() => setHistoryFilter('FALLIDOS')}
+              className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                historyFilter === 'FALLIDOS'
+                  ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-medium'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Fallidos
+            </button>
+          </div>
+        </div>
+
+        {filteredHistory.length === 0 ? (
+          <div className="py-8 text-center text-slate-400 text-xs">
+            No hay registros evaluados en esta categoría aún.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {filteredHistory.map((record) => (
+              <div
+                key={record.id}
+                className="py-2.5 flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-slate-200 truncate">{record.matchName}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded font-mono font-bold text-[10px] uppercase ${
+                        record.status === 'acertado'
+                          ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                          : record.status === 'anulado'
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          : 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
+                      }`}
+                    >
+                      {record.status}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {record.selectionName} • Marcador: <strong className="text-slate-900 dark:text-white font-mono">{record.actualScore}</strong>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 font-mono text-right shrink-0">
+                  <span className="text-slate-600 dark:text-slate-300">@{record.odds.toFixed(2)}</span>
+                  <span className={`font-bold ${record.profitOrLoss >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                    {record.profitOrLoss >= 0 ? `+${record.profitOrLoss.toFixed(1)}€` : `${record.profitOrLoss.toFixed(1)}€`}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Optional Collapsible: Algorithm Weights (16 factors) */}
+      <div className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900/30 overflow-hidden shadow-xs">
+        <button
+          onClick={() => setShowWeights(!showWeights)}
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
+            <span>Ver Pesos del Modelo Calibrados ({weightEntries.length} factores de aprendizaje)</span>
+          </span>
+          {showWeights ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+
+        {showWeights && (
+          <div className="p-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono animate-in fade-in">
+            {weightEntries.map((w) => (
+              <div key={w.key} className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                <span className="text-slate-600 dark:text-slate-400 font-sans text-[11px] truncate">{w.label}</span>
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">{(w.weight * 100).toFixed(0)}%</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

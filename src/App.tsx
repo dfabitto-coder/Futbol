@@ -1,0 +1,566 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AuditLogEntry,
+  BankrollSettings,
+  EvaluatedMatch,
+  LeagueId,
+  Match,
+  ModelVersionRecord,
+  ModelWeights,
+  SearchProfile,
+  WatchlistEntry,
+} from './types/football';
+import {
+  enrichMatchesWithEngine,
+  evaluateFinishedMatchesAutomatically,
+  fetchMatches,
+} from './services/api';
+import {
+  CURRENT_MODEL_VERSION,
+  DEFAULT_MODEL_WEIGHTS,
+} from './engine/quantitativeModel';
+import { DEFAULT_BANKROLL } from './engine/valueBetting';
+import { MinimalistHeader } from './components/MinimalistHeader';
+import { MainTabId, MinimalistTabBar } from './components/MinimalistTabBar';
+import { Top5Tab } from './components/tabs/Top5Tab';
+import { MatchesTab } from './components/tabs/MatchesTab';
+import { ModelLearningTab } from './components/tabs/ModelLearningTab';
+import { VariablesAndFiltersTab } from './components/tabs/VariablesAndFiltersTab';
+import { SettingsTab } from './components/tabs/SettingsTab';
+import { FirebaseSyncModal } from './components/FirebaseSyncModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import {
+  getConnectedEmail,
+  loadUserDataFromFirestore,
+  saveUserDataToFirestore,
+} from './firebase/userSync';
+
+const DEFAULT_PROFILES: SearchProfile[] = [
+  {
+    id: 'profile_default',
+    name: 'Estándar Multimercado (Dixon-Coles)',
+    isDefault: true,
+    minEdge: 3.5,
+    minConfidence: 60,
+    minOdds: 1.25,
+    maxOdds: 5.5,
+    selectedLeagues: ['eng.1', 'esp.1', 'uefa.champions', 'ita.1', 'ger.1', 'fra.1'],
+    selectedMarkets: [
+      '1X2',
+      'DoubleChance',
+      'OverUnder15',
+      'OverUnder25',
+      'OverUnder35',
+      'BTTS',
+      'DNB',
+      'AsianHandicap',
+      'CleanSheet',
+      'Combo',
+    ],
+    top5Count: 5,
+    weights: DEFAULT_MODEL_WEIGHTS,
+    createdAt: '2026-10-19T00:00:00Z',
+    updatedAt: '2026-10-19T00:00:00Z',
+  },
+  {
+    id: 'profile_high_value',
+    name: 'Alto Valor Sharp (Edge >= 6%)',
+    isDefault: false,
+    minEdge: 6.0,
+    minConfidence: 65,
+    minOdds: 1.5,
+    maxOdds: 4.5,
+    selectedLeagues: ['eng.1', 'esp.1', 'uefa.champions'],
+    selectedMarkets: ['1X2', 'DoubleChance', 'OverUnder25', 'BTTS'],
+    top5Count: 5,
+    weights: DEFAULT_MODEL_WEIGHTS,
+    createdAt: '2026-10-19T00:00:00Z',
+    updatedAt: '2026-10-19T00:00:00Z',
+  },
+  {
+    id: 'profile_goals',
+    name: 'Especialista en Goles & BTTS',
+    isDefault: false,
+    minEdge: 3.0,
+    minConfidence: 60,
+    minOdds: 1.35,
+    maxOdds: 3.8,
+    selectedLeagues: ['eng.1', 'esp.1', 'ger.1', 'uefa.champions'],
+    selectedMarkets: ['OverUnder15', 'OverUnder25', 'OverUnder35', 'BTTS', 'CleanSheet', 'Combo'],
+    top5Count: 5,
+    weights: DEFAULT_MODEL_WEIGHTS,
+    createdAt: '2026-10-19T00:00:00Z',
+    updatedAt: '2026-10-19T00:00:00Z',
+  },
+];
+
+export function App() {
+  // Navigation: 5 streamlined tabs
+  const [activeTab, setActiveTab] = useState<MainTabId>('top5');
+  const [selectedLeague, setSelectedLeague] = useState<LeagueId | 'all'>('all');
+
+  // Theme & State
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_theme');
+      return saved !== null ? saved === 'dark' : true;
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    if (isDark) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [isDark]);
+
+  const handleToggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('kvantbet_theme', next ? 'dark' : 'light');
+      } catch (e) {}
+      if (next) {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+      return next;
+    });
+  };
+
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [isAutoSaving, setIsAutoSaving] = useState<boolean>(false);
+  const [errorNotice, setErrorNotice] = useState<string>('');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+
+  // Connected email for cloud sync
+  const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(() => {
+    return getConnectedEmail();
+  });
+  const [isFirebaseSyncOpen, setIsFirebaseSyncOpen] = useState<boolean>(false);
+
+  // Bankroll
+  const [bankroll, setBankroll] = useState<BankrollSettings>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_bankroll');
+      return saved ? JSON.parse(saved) : DEFAULT_BANKROLL;
+    } catch {
+      return DEFAULT_BANKROLL;
+    }
+  });
+
+  // Model Weights: auto-adjusted by finished matches
+  const [weights, setWeights] = useState<ModelWeights>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_weights');
+      return saved ? JSON.parse(saved) : DEFAULT_MODEL_WEIGHTS;
+    } catch {
+      return DEFAULT_MODEL_WEIGHTS;
+    }
+  });
+
+  // Search Profiles
+  const [profiles, setProfiles] = useState<SearchProfile[]>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_profiles');
+      return saved ? JSON.parse(saved) : DEFAULT_PROFILES;
+    } catch {
+      return DEFAULT_PROFILES;
+    }
+  });
+
+  const [activeProfileId, setActiveProfileId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('kvantbet_active_profile_id') || 'profile_default';
+    } catch {
+      return 'profile_default';
+    }
+  });
+
+  const activeProfile = useMemo(() => {
+    return profiles.find((p) => p.id === activeProfileId) || profiles[0] || DEFAULT_PROFILES[0];
+  }, [profiles, activeProfileId]);
+
+  // Evaluated matches memory
+  const [evaluatedMatches, setEvaluatedMatches] = useState<EvaluatedMatch[]>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_evaluated_matches');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Version records
+  const [versions, setVersions] = useState<ModelVersionRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_model_versions');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Audit log
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_audit_logs');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Watchlist
+  const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_watchlist');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Odds API Key
+  const [oddsApiKey, setOddsApiKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem('kvantbet_odds_api_key') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  // Raw matches from API
+  const [rawMatches, setRawMatches] = useState<Match[]>([]);
+
+  // Load initial data from Firestore if an email was already connected
+  useEffect(() => {
+    const email = getConnectedEmail();
+    if (email) {
+      setCurrentUserEmail(email);
+      loadUserDataFromFirestore(email)
+        .then((cloudData) => {
+          if (cloudData) {
+            if (cloudData.bankroll) setBankroll(cloudData.bankroll);
+            if (cloudData.weights) setWeights(cloudData.weights);
+            if (cloudData.records && cloudData.records.length > 0) {
+              setEvaluatedMatches(cloudData.records);
+            }
+            if (cloudData.profiles && cloudData.profiles.length > 0) {
+              setProfiles(cloudData.profiles);
+            }
+            if (cloudData.versions && cloudData.versions.length > 0) {
+              setVersions(cloudData.versions);
+            }
+            if (cloudData.auditLog && cloudData.auditLog.length > 0) {
+              setAuditLogs(cloudData.auditLog);
+            }
+            if (cloudData.watchlist && cloudData.watchlist.length > 0) {
+              setWatchlist(cloudData.watchlist);
+            }
+            setLastSyncedAt(new Date().toISOString());
+          }
+        })
+        .catch((err) => {
+          console.error('Error loading Firestore data by email:', err);
+        });
+    }
+  }, []);
+
+  // Save to local storage
+  useEffect(() => {
+    try {
+      localStorage.setItem('kvantbet_bankroll', JSON.stringify(bankroll));
+      localStorage.setItem('kvantbet_weights', JSON.stringify(weights));
+      localStorage.setItem('kvantbet_profiles', JSON.stringify(profiles));
+      localStorage.setItem('kvantbet_active_profile_id', activeProfileId);
+      localStorage.setItem('kvantbet_evaluated_matches', JSON.stringify(evaluatedMatches));
+      localStorage.setItem('kvantbet_model_versions', JSON.stringify(versions));
+      localStorage.setItem('kvantbet_audit_logs', JSON.stringify(auditLogs));
+      localStorage.setItem('kvantbet_watchlist', JSON.stringify(watchlist));
+      localStorage.setItem('kvantbet_odds_api_key', oddsApiKey);
+    } catch (e) {
+      console.error('Storage error:', e);
+    }
+  }, [
+    bankroll,
+    weights,
+    profiles,
+    activeProfileId,
+    evaluatedMatches,
+    versions,
+    auditLogs,
+    watchlist,
+    oddsApiKey,
+  ]);
+
+  // Auto-sync with Firestore by connected email
+  useEffect(() => {
+    if (!currentUserEmail) return;
+    const timeout = setTimeout(async () => {
+      try {
+        setIsAutoSaving(true);
+        await saveUserDataToFirestore(currentUserEmail, {
+          bankroll,
+          records: evaluatedMatches,
+          weights,
+          profiles,
+          versions,
+          auditLog: auditLogs,
+          watchlist,
+        });
+        setLastSyncedAt(new Date().toISOString());
+      } catch (err) {
+        console.error('Auto-save error:', err);
+      } finally {
+        setIsAutoSaving(false);
+      }
+    }, 2000);
+    return () => clearTimeout(timeout);
+  }, [currentUserEmail, bankroll, weights, evaluatedMatches, profiles, versions, auditLogs, watchlist]);
+
+  // Fetch matches from real API
+  const loadMatches = async (forceRefresh: boolean = false) => {
+    if (forceRefresh) setIsRefreshing(true);
+    else setIsLoading(true);
+    setErrorNotice('');
+
+    try {
+      const data = await fetchMatches({
+        league: selectedLeague,
+        forceRefresh,
+        weights,
+        bankroll,
+        oddsApiKey,
+        top5Count: activeProfile.top5Count,
+      });
+
+      setRawMatches(data);
+
+      // AUTOMATIC EVALUATION & CALIBRATION:
+      // Compare finished matches, calculate Brier error, adjust weights via gradient descent
+      const autoEval = evaluateFinishedMatchesAutomatically(
+        data,
+        evaluatedMatches,
+        weights,
+        bankroll
+      );
+
+      if (autoEval.newEvaluations.length > 0) {
+        setEvaluatedMatches((prev) => [...autoEval.newEvaluations, ...prev]);
+        setWeights(autoEval.updatedWeights);
+        if (autoEval.newVersionRecord) {
+          setVersions((prev) => [autoEval.newVersionRecord!, ...prev]);
+        }
+        if (autoEval.newAuditLogs.length > 0) {
+          setAuditLogs((prev) => [...autoEval.newAuditLogs, ...prev]);
+        }
+      }
+    } catch (err: any) {
+      console.error(err);
+      setErrorNotice(err.message || 'Error al conectar con el servidor oficial');
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    loadMatches(false);
+  }, [selectedLeague, oddsApiKey]);
+
+  // Dynamic recalculation on the fly across 15+ markets whenever weights or search parameters change
+  const matches = useMemo(() => {
+    if (rawMatches.length === 0) return [];
+    return enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5);
+  }, [rawMatches, weights, bankroll, activeProfile]);
+
+  // Profile operations
+  const handleSelectProfile = (p: SearchProfile) => {
+    setActiveProfileId(p.id);
+  };
+
+  const handleSaveProfile = (updatedProfile: SearchProfile) => {
+    setProfiles((prev) => {
+      const exists = prev.some((p) => p.id === updatedProfile.id);
+      if (exists) {
+        return prev.map((p) => (p.id === updatedProfile.id ? updatedProfile : p));
+      }
+      return [...prev, updatedProfile];
+    });
+    setActiveProfileId(updatedProfile.id);
+  };
+
+  const handleDeleteProfile = (profileId: string) => {
+    if (profiles.length <= 1) return;
+    setProfiles((prev) => prev.filter((p) => p.id !== profileId));
+    if (activeProfileId === profileId) {
+      setActiveProfileId(profiles.find((p) => p.id !== profileId)?.id || 'profile_default');
+    }
+  };
+
+  const handleUpdateWeights = (newWeights: ModelWeights) => {
+    setWeights(newWeights);
+  };
+
+  const handleLogAudit = (entry: AuditLogEntry) => {
+    setAuditLogs((prev) => [entry, ...prev.slice(0, 99)]);
+  };
+
+  const handleResetHistory = () => {
+    setEvaluatedMatches([]);
+    try {
+      localStorage.removeItem('kvantbet_evaluated_matches');
+    } catch (e) {}
+    if (currentUserEmail) {
+      saveUserDataToFirestore(currentUserEmail, {
+        bankroll,
+        records: [],
+        weights,
+        profiles,
+        versions,
+        auditLog: auditLogs,
+        watchlist,
+      });
+    }
+  };
+
+  // Counts for tabs
+  const liveCount = useMemo(() => matches.filter((m) => m.status === 'live').length, [matches]);
+
+  return (
+    <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>
+      {/* Offline Status Warning */}
+      <OfflineIndicator />
+
+      {/* Minimalist Top Header */}
+      <MinimalistHeader
+        bankroll={bankroll}
+        currentUserEmail={currentUserEmail}
+        onOpenFirebaseSync={() => setIsFirebaseSyncOpen(true)}
+        isAutoSaving={isAutoSaving}
+        onRefreshMatches={() => loadMatches(true)}
+        isRefreshing={isRefreshing}
+        isDark={isDark}
+        onToggleTheme={handleToggleTheme}
+        evaluatedCount={evaluatedMatches.length}
+      />
+
+      {/* Minimalist Horizontal Tab Navigation Bar: 5 Streamlined Tabs */}
+      <MinimalistTabBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        evaluatedCount={evaluatedMatches.length}
+        liveMatchesCount={liveCount}
+      />
+
+      {/* Main Tab Content View Container */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 sm:py-5">
+        {errorNotice && (
+          <div className="mb-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-center justify-between">
+            <span>{errorNotice}</span>
+            <button
+              onClick={() => loadMatches(true)}
+              className="px-2.5 py-1 rounded bg-rose-100 dark:bg-rose-900/60 hover:bg-rose-200 dark:hover:bg-rose-800 text-rose-900 dark:text-rose-100 font-medium cursor-pointer"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
+
+        {/* Tab 1: Top Valor (4 Mercados Clave) */}
+        {activeTab === 'top5' && (
+          <Top5Tab
+            matches={matches}
+            bankroll={bankroll}
+            activeProfile={activeProfile}
+            isLoading={isLoading}
+          />
+        )}
+
+        {/* Tab 2: Partidos */}
+        {activeTab === 'matches' && (
+          <MatchesTab
+            matches={matches}
+            selectedLeague={selectedLeague}
+            onSelectLeague={setSelectedLeague}
+            isLoading={isLoading}
+          />
+        )}
+
+        {/* Tab 3: Historial (con opción de Restablecer) */}
+        {activeTab === 'learning' && (
+          <ModelLearningTab
+            weights={weights}
+            versions={versions}
+            evaluatedMatches={evaluatedMatches}
+            onResetHistory={handleResetHistory}
+          />
+        )}
+
+        {/* Tab 4: Filtros de Búsqueda */}
+        {activeTab === 'filters' && (
+          <VariablesAndFiltersTab
+            activeProfile={activeProfile}
+            profiles={profiles}
+            onSelectProfile={handleSelectProfile}
+            onSaveProfile={handleSaveProfile}
+            onDeleteProfile={handleDeleteProfile}
+            onUpdateWeights={handleUpdateWeights}
+            onLogAudit={handleLogAudit}
+          />
+        )}
+
+        {/* Tab 5: Ajustes, Fuentes Oficiales y The Odds API Key */}
+        {activeTab === 'settings' && (
+          <SettingsTab
+            bankroll={bankroll}
+            onSaveBankroll={setBankroll}
+            oddsApiKey={oddsApiKey}
+            onSaveOddsApiKey={setOddsApiKey}
+            currentUserEmail={currentUserEmail || undefined}
+            onOpenFirebaseModal={() => setIsFirebaseSyncOpen(true)}
+          />
+        )}
+      </main>
+
+      {/* Cloud Sync Modal by Email */}
+      <FirebaseSyncModal
+        isOpen={isFirebaseSyncOpen}
+        onClose={() => setIsFirebaseSyncOpen(false)}
+        currentUserEmail={currentUserEmail}
+        onEmailConnected={(email, cloudData) => {
+          setCurrentUserEmail(email);
+          if (cloudData) {
+            if (cloudData.bankroll) setBankroll(cloudData.bankroll);
+            if (cloudData.weights) setWeights(cloudData.weights);
+            if (cloudData.records) setEvaluatedMatches(cloudData.records);
+            if (cloudData.profiles) setProfiles(cloudData.profiles);
+            if (cloudData.versions) setVersions(cloudData.versions);
+            if (cloudData.auditLog) setAuditLogs(cloudData.auditLog);
+            if (cloudData.watchlist) setWatchlist(cloudData.watchlist);
+          }
+        }}
+        onEmailDisconnected={() => {
+          setCurrentUserEmail(null);
+        }}
+        bankroll={bankroll}
+        records={evaluatedMatches}
+        weights={weights}
+        lastSyncedAt={lastSyncedAt}
+        isAutoSaving={isAutoSaving}
+      />
+    </div>
+  );
+}
+export default App;

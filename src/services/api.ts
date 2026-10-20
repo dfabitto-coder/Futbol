@@ -33,7 +33,7 @@ import {
   LEAGUES_CONFIG,
 } from './espnDirect';
 
-const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v8_';
+const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v9_';
 const CLIENT_CACHE_TTL_MS = 25 * 60 * 1000;
 
 /**

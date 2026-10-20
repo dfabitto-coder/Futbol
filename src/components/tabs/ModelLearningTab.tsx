@@ -5,16 +5,15 @@
 
 import React, { useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
-  Cpu,
   Download,
   History,
   Lock,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
-  Trash2,
+  Target,
 } from 'lucide-react';
 import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
@@ -49,7 +48,9 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   });
 
   const handleExportJSON = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(evaluatedMatches, null, 2));
+    const dataStr =
+      'data:text/json;charset=utf-8,' +
+      encodeURIComponent(JSON.stringify(evaluatedMatches, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
     downloadAnchor.setAttribute('download', `historial_${Date.now()}.json`);
@@ -84,28 +85,29 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
-      {/* Header and Actions */}
+      {/* Header and Actions (Matches VariablesAndFiltersTab & SettingsTab) */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800">
         <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
           <History className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-          <span>Historial de Resultados</span>
+          <span>Historial y Liquidación Oficial</span>
         </h2>
 
         <div className="flex items-center gap-2">
           {evaluatedMatches.length > 0 && (
             <button
+              type="button"
               onClick={handleExportJSON}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs cursor-pointer transition shadow-xs"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-xs cursor-pointer transition shadow-xs"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Exportar</span>
             </button>
           )}
 
-          {/* Reset button requested by user */}
           <button
+            type="button"
             onClick={() => setShowResetConfirm(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-xs cursor-pointer transition"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-xs cursor-pointer transition shadow-xs"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Restablecer</span>
@@ -115,8 +117,8 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
 
       {/* Confirmation Modal for Reset */}
       {showResetConfirm && (
-        <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/40 space-y-3">
-          <div className="text-xs text-rose-900 dark:text-rose-200 font-semibold">
+        <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/40 space-y-3 shadow-xs">
+          <div className="text-xs text-rose-900 dark:text-rose-200 font-bold uppercase tracking-wider">
             ¿Confirmas que deseas restablecer todo el historial de pronósticos?
           </div>
           <p className="text-[11px] text-rose-700 dark:text-rose-400">
@@ -124,14 +126,16 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </p>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={handleConfirmReset}
-              className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs transition cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs transition cursor-pointer"
             >
               Sí, restablecer ahora
             </button>
             <button
+              type="button"
               onClick={() => setShowResetConfirm(false)}
-              className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs transition cursor-pointer"
+              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs transition cursor-pointer"
             >
               Cancelar
             </button>
@@ -139,77 +143,87 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         </div>
       )}
 
-      {/* 3 Clean Metrics */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Tasa de Acierto</div>
-          <div className="text-xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
+      {/* 3 Clean Metrics (Styled identically to VariablesAndFiltersTab & SettingsTab cards) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Tasa de Acierto</span>
+            <span className="font-mono text-[11px] text-slate-400">{wonCount} de {totalEvaluated}</span>
+          </div>
+          <div className="text-lg font-mono font-bold text-emerald-600 dark:text-emerald-400">
             {totalEvaluated > 0 ? `${hitRate.toFixed(1)}%` : '0.0%'}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">{wonCount} de {totalEvaluated}</div>
         </div>
 
-        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Balance (P&L)</div>
-          <div className={`text-lg sm:text-xl font-mono font-bold mt-1 truncate ${totalPnL >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Balance Neto (P&L)</span>
+            <span className="font-mono text-[11px] text-slate-400">Retorno acumulado</span>
+          </div>
+          <div
+            className={`text-lg font-mono font-bold truncate ${
+              totalPnL >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+            }`}
+          >
             {formatCurrency(totalPnL, { showSign: true })}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Retorno neto</div>
         </div>
 
-        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Evaluados</div>
-          <div className="text-xl font-mono font-bold text-slate-900 dark:text-white mt-1">{totalEvaluated}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Partidos cerrados</div>
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-1">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Partidos Liquidados</span>
+            <span className="font-mono text-[11px] text-slate-400">Oficial ESPN</span>
+          </div>
+          <div className="text-lg font-mono font-bold text-slate-900 dark:text-white">
+            {totalEvaluated}
+          </div>
         </div>
       </div>
 
-      {/* Filter and List */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Registro de Partidos</span>
+      {/* Filter and List Card (Matches VariablesAndFiltersTab section card) */}
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Target className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Registro de Pronósticos Cerrados
+            </span>
+          </div>
 
-          <div className="flex rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5 text-xs">
-            <button
-              onClick={() => setHistoryFilter('ALL')}
-              className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                historyFilter === 'ALL'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              Todos
-            </button>
-            <button
-              onClick={() => setHistoryFilter('ACERTADOS')}
-              className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                historyFilter === 'ACERTADOS'
-                  ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-medium'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              Acertados
-            </button>
-            <button
-              onClick={() => setHistoryFilter('FALLIDOS')}
-              className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                historyFilter === 'FALLIDOS'
-                  ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-medium'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              Fallidos
-            </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'ALL', label: `Todos (${evaluatedMatches.length})` },
+              { id: 'ACERTADOS', label: `Acertados (${wonCount})` },
+              { id: 'FALLIDOS', label: `Fallidos (${evaluatedMatches.filter((m) => m.status === 'fallido').length})` },
+            ].map((tab) => {
+              const isSelected = historyFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(tab.id as any)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 font-semibold'
+                      : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-300'
+                  }`}
+                >
+                  {isSelected && <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {filteredHistory.length === 0 ? (
-          <div className="py-8 text-center text-slate-400 text-xs">
+          <div className="p-6 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center text-slate-400 text-xs">
             No hay registros evaluados en esta categoría aún.
           </div>
         ) : (
           <div className="space-y-2.5">
             {filteredHistory.map((record) => {
+              // TAREA 2: Muestra ÚNICAMENTE el resultado real según la predicción realizada
               const realResultText = formatActualResultDetail(
                 record.pick,
                 record.selectionName,
@@ -217,69 +231,76 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                 record.matchStats
               );
 
+              const isWon = record.status === 'acertado';
+
               return (
                 <div
                   key={record.id}
-                  className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition hover:border-slate-300 dark:hover:border-slate-700"
+                  className={`p-3.5 rounded-xl border transition space-y-2.5 ${
+                    isWon
+                      ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-500/5'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50'
+                  }`}
                 >
-                  <div className="space-y-1.5 min-w-0 flex-1">
-                    {/* 1. Título y Estado */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                      <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
                         {record.matchName}
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] uppercase tracking-wide ${
-                          record.status === 'acertado'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                            : record.status === 'anulado'
-                            ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
-                        }`}
-                      >
-                        [{record.status.toUpperCase()}]
-                      </span>
                       {record.leagueName && (
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
                           • {record.leagueName}
                         </span>
                       )}
                     </div>
 
-                    {/* 2. Predicción exacta */}
-                    <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
-                      <span className="text-slate-400 dark:text-slate-500 font-medium">Predicción:</span>
-                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] uppercase tracking-wider ${
+                        isWon
+                          ? 'bg-emerald-600 text-white'
+                          : record.status === 'anulado'
+                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      [{record.status.toUpperCase()}]
+                    </span>
+                  </div>
+
+                  {/* Inner Box with Predicción & Resultado Real específico */}
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">Predicción:</span>
+                      <span className="font-bold text-slate-900 dark:text-white">
                         {record.selectionName}
                       </span>
-                      <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
                         @{record.odds.toFixed(2)}
                       </span>
                     </div>
 
-                    {/* 3. Resultado Real del partido basado en la estadística */}
-                    <div className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <span className="font-bold text-slate-900 dark:text-white">Resultado Real:</span>
-                      <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md">
+                    <div className="flex items-center sm:justify-end gap-1.5">
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">Resultado Real:</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
                         {realResultText}
                       </span>
                     </div>
                   </div>
 
-                  {/* Right column: Stake & P&L */}
-                  <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1.5 font-mono text-right shrink-0 border-t sm:border-t-0 sm:border-l border-slate-200 dark:border-slate-800 pt-2 sm:pt-0 sm:pl-3.5">
-                    <div className="text-[11px] text-slate-400">
-                      Stake: <span className="text-slate-700 dark:text-slate-300 font-semibold">{formatCurrency(record.stake)}</span>
-                    </div>
-                    <div
-                      className={`text-sm font-black ${
+                  {/* Card Footer: Stake & P&L */}
+                  <div className="pt-1 flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Stake invertido: <strong className="text-slate-800 dark:text-slate-200">{formatCurrency(record.stake)}</strong>
+                    </span>
+                    <span
+                      className={`font-bold ${
                         record.profitOrLoss >= 0
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {formatCurrency(record.profitOrLoss, { showSign: true })}
-                    </div>
+                      Retorno: {formatCurrency(record.profitOrLoss, { showSign: true })}
+                    </span>
                   </div>
                 </div>
               );
@@ -288,114 +309,81 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         )}
       </div>
 
-      {/* Reajuste Suave & Protección Anti-Extremos */}
-      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 space-y-2.5 shadow-xs">
+      {/* Auto-Calibration Section Card (Same style as VariablesAndFiltersTab) */}
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 shadow-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span className="text-xs font-bold text-slate-900 dark:text-white">
-              Auto-calibración Supervisada Suave (Anti-Extremos)
+            <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Auto-Calibración Supervisada (Anti-Extremos)
             </span>
           </div>
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/20">
+          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
             Iteración #{weights.calibrationIterations || 54} • {weights.version || 'v2.6.x'}
           </span>
         </div>
 
-        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-          Al finalizar cada partido oficial, el sistema evalúa la predicción y aplica un reajuste suave mediante descenso de gradiente estocástico. Para evitar bandazos o sobreajuste ante sorpresas atípicas (como expulsiones o goles fortuitos), el algoritmo incluye 3 salvaguardas:
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          Al finalizar cada partido oficial, el sistema evalúa la predicción y aplica un reajuste suave mediante descenso de gradiente estocástico con tres salvaguardas matemáticas:
         </p>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 font-mono text-[11px]">
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
-            <div className="font-sans font-bold text-slate-800 dark:text-slate-200 text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="font-sans font-bold text-emerald-600 dark:text-emerald-400 text-[10px] uppercase tracking-wider">
               Paso Bounded (±0.5% máx)
             </div>
             <div className="text-slate-600 dark:text-slate-400 font-sans text-[11px] mt-0.5">
-              Ningún factor individual puede cambiar más de ±0.005 por encuentro.
+              Ningún factor individual cambia más de ±0.005 por partido.
             </div>
           </div>
 
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
-            <div className="font-sans font-bold text-slate-800 dark:text-slate-200 text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="font-sans font-bold text-emerald-600 dark:text-emerald-400 text-[10px] uppercase tracking-wider">
               Recorte Huber Anti-Outlier
             </div>
             <div className="text-slate-600 dark:text-slate-400 font-sans text-[11px] mt-0.5">
-              El error se satura a un máximo de 0.60 para no sobrerreaccionar a goleadas aisladas.
+              El error se satura a un máximo de 0.60 ante sorpresas aisladas.
             </div>
           </div>
 
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800/70">
-            <div className="font-sans font-bold text-slate-800 dark:text-slate-200 text-[10px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="font-sans font-bold text-emerald-600 dark:text-emerald-400 text-[10px] uppercase tracking-wider">
               Límites Seguros [1%, 40%]
             </div>
             <div className="text-slate-600 dark:text-slate-400 font-sans text-[11px] mt-0.5">
-              Normalización simplex (Σ = 100%). Ninguna variable se anula ni se distorsiona.
-            </div>
-          </div>
-        </div>
-
-        {/* Multi-Market Learning Breakdown */}
-        <div className="mt-2.5 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 space-y-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block font-mono">
-            Dimensiones Reajustadas en Cada Partido (Multi-Mercado):
-          </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                <span>🏆</span> 1X2 / Ganador
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                Calibra localía, Elo y momentum reciente.
-              </div>
-            </div>
-            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                <span>⚽</span> Goles & BTTS
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                Calibra xG ataque, solidez defensiva y conversión.
-              </div>
-            </div>
-            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                <span>🚩</span> Córners
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                Calibra ritmo de posesión y verticalidad de bandas.
-              </div>
-            </div>
-            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                <span>🟨</span> Tarjetas
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">
-                Calibra tensión competitiva y faltas tácticas.
-              </div>
+              Normalización simplex (Σ = 100%) sin anular variables.
             </div>
           </div>
         </div>
       </div>
 
-      {/* Optional Collapsible: Algorithm Weights (16 factors) */}
-      <div className="border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900/30 overflow-hidden shadow-xs">
+      {/* Collapsible Algorithm Weights */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 overflow-hidden shadow-xs">
         <button
+          type="button"
           onClick={() => setShowWeights(!showWeights)}
-          className="w-full px-4 py-3 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
         >
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-2 uppercase tracking-wider">
             <Lock className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
-            <span>Ver Pesos del Modelo Calibrados ({weightEntries.length} factores de aprendizaje)</span>
+            <span>Pesos Calibrados del Modelo ({weightEntries.length} Factores)</span>
           </span>
           {showWeights ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
         </button>
 
         {showWeights && (
-          <div className="p-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono animate-in fade-in">
+          <div className="p-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
             {weightEntries.map((w) => (
-              <div key={w.key} className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
-                <span className="text-slate-600 dark:text-slate-400 font-sans text-[11px] truncate">{w.label}</span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">{(w.weight * 100).toFixed(0)}%</span>
+              <div
+                key={w.key}
+                className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between"
+              >
+                <span className="text-slate-600 dark:text-slate-400 font-sans text-[11px] truncate">
+                  {w.label}
+                </span>
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                  {(w.weight * 100).toFixed(0)}%
+                </span>
               </div>
             ))}
           </div>

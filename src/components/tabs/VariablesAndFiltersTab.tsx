@@ -139,8 +139,8 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
       minOdds: 1.25,
       maxOdds: 5.5,
       top5Count: 5,
-      selectedMarkets: ['1X2', 'OverUnder25', 'BTTS', 'AsianHandicap'],
-      selectedLeagues: ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'uefa.champions'],
+      selectedMarkets: ['1X2', 'OverUnder25', 'BTTS', 'Corners', 'Cards', 'AsianHandicap'],
+      selectedLeagues: ['col.1', 'eng.1', 'esp.1', 'ita.1', 'ger.1', 'uefa.champions'],
       updatedAt: new Date().toISOString(),
     };
     setProfileForm(defProf);
@@ -151,13 +151,14 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
 
   const currentObjective: FilterObjective = profileForm.filterObjective || 'VALUE';
 
-  // RULE 2: Only Dixon-Coles compatible goal & outcome markets (no Corners, no Cards)
   const marketOptions: Array<{ key: SupportedMarketKey; label: string }> = [
-    { key: '1X2', label: '1X2 (Ganador / Empate)' },
+    { key: '1X2', label: '1X2 (Dixon-Coles)' },
     { key: 'OverUnder15', label: 'Over / Under 1.5 Goles' },
     { key: 'OverUnder25', label: 'Over / Under 2.5 Goles' },
     { key: 'OverUnder35', label: 'Over / Under 3.5 Goles' },
     { key: 'BTTS', label: 'Ambos Marcan (BTTS)' },
+    { key: 'Corners', label: 'Córners (Poisson 10P)' },
+    { key: 'Cards', label: 'Tarjetas (Binomial Neg.)' },
     { key: 'AsianHandicap', label: 'Hándicap Asiático de Goles' },
   ];
 

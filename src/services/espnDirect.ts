@@ -579,8 +579,8 @@ export function transformDirectEspnEvent(
 }
 
 /**
- * Timezone-aware date check: matches occurring on the current date in User Local Timezone,
- * America/Bogota (Colombia), or UTC, or within the active matchday window.
+ * Timezone-aware active matchday window check: includes today's finished & live matches
+ * as well as upcoming scheduled fixtures in the current matchday window.
  */
 export function isMatchToday(dateStr: string): boolean {
   if (!dateStr) return false;
@@ -588,13 +588,11 @@ export function isMatchToday(dateStr: string): boolean {
   if (isNaN(matchDate.getTime())) return false;
   const now = new Date();
 
-  // 1. Same Local date (browser timezone)
   const isSameLocal =
     matchDate.getFullYear() === now.getFullYear() &&
     matchDate.getMonth() === now.getMonth() &&
     matchDate.getDate() === now.getDate();
 
-  // 2. Same Colombia date (America/Bogota)
   try {
     const bogotaFmt = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/Bogota',
@@ -609,7 +607,6 @@ export function isMatchToday(dateStr: string): boolean {
     // ignore if timezone unsupported
   }
 
-  // 3. Same UTC date
   const isSameUTC =
     matchDate.getUTCFullYear() === now.getUTCFullYear() &&
     matchDate.getUTCMonth() === now.getUTCMonth() &&
@@ -617,9 +614,9 @@ export function isMatchToday(dateStr: string): boolean {
 
   if (isSameLocal || isSameUTC) return true;
 
-  // 4. Active matchday window (-18 hours for matches completed earlier today to +18 hours)
+  // Include active matchday window (-36h for recently finished to +144h for upcoming jornada fixtures)
   const diffHours = (matchDate.getTime() - now.getTime()) / (1000 * 60 * 60);
-  return diffHours >= -18 && diffHours <= 18;
+  return diffHours >= -36 && diffHours <= 144;
 }
 
 /**
@@ -673,12 +670,8 @@ export function isValidMatchForCompetition(
 
 /**
  * Directly fetches soccer scoreboard from ESPN public APIs.
- * This runs directly in the browser with 0 CORS issues, providing
- * 100% uptime even when deployed to static Vercel, Netlify, or GitHub Pages.
- * 
- * STRICT RULE 3:
- * - Only includes matches of the CURRENT DATE (today) or actively live.
- * - Validates that competitors strictly belong to the target competition.
+ * Includes live, upcoming (scheduled), and finished matches from the active matchday,
+ * while strictly validating competition membership.
  */
 export async function fetchMatchesDirectlyFromEspn(
   leagueFilter: LeagueId | 'all' = 'all'
@@ -689,6 +682,7 @@ export async function fetchMatchesDirectlyFromEspn(
       : LEAGUES_CONFIG.filter((l) => l.id === leagueFilter);
 
   const allMatches: any[] = [];
+  const seenEventIds = new Set<string>();
 
   await Promise.all(
     leaguesToFetch.map(async (league) => {
@@ -701,14 +695,47 @@ export async function fetchMatchesDirectlyFromEspn(
         if (!sbRes.ok) return;
 
         const sbData = await sbRes.json();
-        const rawEvents = sbData.events || [];
+        const rawEvents: any[] = [...(sbData.events || [])];
 
-        // STRICT FILTER 1: Only matches on CURRENT DATE or LIVE (in/1H/2H/HT/etc.)
-        const todayEvents = rawEvents.filter((ev: any) => {
-          return isEspnEventLive(ev) || isMatchToday(ev.date);
+        // If all events in the default scoreboard are already finished, also fetch the next upcoming calendar date so "Próximos" has fixtures for this competition
+        const hasUpcoming = rawEvents.some((ev: any) => !isEspnEventFinished(ev) && !isEspnEventLive(ev));
+        if (!hasUpcoming) {
+          const cal = sbData.leagues?.[0]?.calendar || [];
+          const activeDay = sbData.day?.date || new Date().toISOString().slice(0, 10);
+          const nextCalEntry = cal.find((c: any) => {
+            const rawStr = typeof c === 'string' ? c : (c?.value || c?.startDate || '');
+            return rawStr.slice(0, 10) > activeDay;
+          });
+          if (nextCalEntry) {
+            const nextDateStr = (typeof nextCalEntry === 'string' ? nextCalEntry : (nextCalEntry.value || nextCalEntry.startDate || ''))
+              .slice(0, 10)
+              .replace(/-/g, '');
+            if (nextDateStr.length === 8) {
+              try {
+                const nextRes = await fetch(
+                  `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${nextDateStr}`
+                );
+                if (nextRes.ok) {
+                  const nextData = await nextRes.json();
+                  if (Array.isArray(nextData.events)) {
+                    rawEvents.push(...nextData.events);
+                  }
+                }
+              } catch {
+                // ignore optional next date fetch error
+              }
+            }
+          }
+        }
+
+        // Include live matches, upcoming scheduled matches, and active matchday finished matches
+        const activeEvents = rawEvents.filter((ev: any) => {
+          const isScheduledUpcoming = !isEspnEventFinished(ev) && !isEspnEventLive(ev);
+          return isEspnEventLive(ev) || isScheduledUpcoming || isMatchToday(ev.date);
         });
 
-        for (const ev of todayEvents) {
+        for (const ev of activeEvents) {
+          if (!ev?.id || seenEventIds.has(String(ev.id))) continue;
           const competitors = ev.competitions?.[0]?.competitors || [];
           const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
           const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
@@ -720,6 +747,7 @@ export async function fetchMatchesDirectlyFromEspn(
             continue;
           }
 
+          seenEventIds.add(String(ev.id));
           allMatches.push(transformDirectEspnEvent(ev, league, standings));
         }
       } catch (err) {

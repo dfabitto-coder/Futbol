@@ -779,7 +779,7 @@ function isMatchTodayServer(dateStr: string): boolean {
   if (isSameUTC || isSameLocal) return true;
 
   const diffHours = (matchDate.getTime() - now.getTime()) / (1000 * 60 * 60);
-  return diffHours >= -18 && diffHours <= 18;
+  return diffHours >= -36 && diffHours <= 144;
 }
 
 function isValidMatchForCompetitionServer(homeName: string, awayName: string, leagueId: string): boolean {
@@ -813,7 +813,7 @@ app.get('/api/matches', async (req, res) => {
     const forceRefresh = req.query.refresh === 'true';
     const clientOddsKey = (req.headers['x-odds-api-key'] as string) || process.env.ODDS_API_KEY || '';
 
-    const cacheKey = `matches_v6_${leagueFilter}_${clientOddsKey ? 'odds' : 'std'}`;
+    const cacheKey = `matches_v9_${leagueFilter}_${clientOddsKey ? 'odds' : 'std'}`;
     if (!forceRefresh) {
       const cached = getCached<any[]>(cacheKey);
       if (cached) {
@@ -826,6 +826,7 @@ app.get('/api/matches', async (req, res) => {
       : LEAGUES_CONFIG.filter((l) => l.id === leagueFilter);
 
     const allMatches: any[] = [];
+    const seenEventIds = new Set<string>();
 
     // Fetch in parallel for all requested leagues
     await Promise.all(
@@ -840,11 +841,12 @@ app.get('/api/matches', async (req, res) => {
           if (!sbRes.ok) return;
           const sbData = await sbRes.json();
 
-          const rawEvents = sbData.events || [];
+          const rawEvents: any[] = [...(sbData.events || [])];
 
-          // STRICT FILTER: Current date only or active live matches (in / 1H / 2H / HT / etc.)
-          const todayEvents = rawEvents.filter((ev: any) => {
-            return isEspnEventLiveServer(ev) || isMatchTodayServer(ev.date);
+          // Include live, upcoming scheduled, and active matchday finished events
+          const activeEvents = rawEvents.filter((ev: any) => {
+            const isScheduledUpcoming = !isEspnEventFinishedServer(ev) && !isEspnEventLiveServer(ev);
+            return isEspnEventLiveServer(ev) || isScheduledUpcoming || isMatchTodayServer(ev.date);
           });
 
           // Fetch Odds API if key available
@@ -854,7 +856,8 @@ app.get('/api/matches', async (req, res) => {
           }
 
           // Transform and validate events
-          for (const ev of todayEvents) {
+          for (const ev of activeEvents) {
+            if (!ev?.id || seenEventIds.has(String(ev.id))) continue;
             const competitors = ev.competitions?.[0]?.competitors || [];
             const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
             const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
@@ -865,6 +868,7 @@ app.get('/api/matches', async (req, res) => {
               continue;
             }
 
+            seenEventIds.add(String(ev.id));
             const transformed = transformEspnEvent(ev, league, standings, oddsApiMatches);
             allMatches.push(transformed);
           }

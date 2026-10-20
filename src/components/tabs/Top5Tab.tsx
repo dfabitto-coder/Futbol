@@ -7,16 +7,12 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
-  Dices,
-  Flame,
-  ShieldCheck,
   Sparkles,
   Target,
-  TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
 import { BankrollSettings, FilterObjective, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
@@ -50,10 +46,10 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     }
   };
 
-  // TAREA 1: 3 Independent Statistical Modules:
-  // - GOLES (1X2, O/U, BTTS, AH): Dixon-Coles & Poisson Matrix
-  // - CÓRNERS (O/U 8.5, 9.5, 10.5): Poisson Distribution from last 10 ESPN matches For/Against averages
-  // - TARJETAS (O/U 3.5, 4.5): Negative Binomial from Assigned Referee cards avg + Team fouls
+  // 3 Independent Statistical Modules:
+  // - GOLES (1X2, O/U, BTTS, AH): Dixon-Coles & Matriz de Poisson
+  // - CÓRNERS (O/U 8.5, 9.5, 10.5): Distribución de Poisson (promedios últ. 10 partidos ESPN)
+  // - TARJETAS (O/U 3.5, 4.5): Binomial Negativa (Árbitro asignado + faltas de equipos)
   const isCoreMarket = (pick: string): boolean => {
     return (
       ['1', 'X', '2'].includes(pick) ||
@@ -67,7 +63,6 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
 
   const minProbThreshold = (activeProfile.minProbability || 55) / 100;
 
-  // Flatten signals restricted strictly to compatible markets and with RULE 1 (Edge <= 10.0% cap)
   const allCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
   const fallbackCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
 
@@ -75,10 +70,9 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     (m.prediction.allSignals || []).forEach((sig) => {
       if (!isCoreMarket(sig.pick)) return;
 
-      // RULE 1: STRICT SAFETY CAP - Ignore any bet where calculated Edge exceeds +10.0%
+      // STRICT SAFETY CAP - Ignore any bet where calculated Edge exceeds +10.0%
       if (sig.isAnomalousEdge || sig.edgePct > 10.0) return;
 
-      // Filter by selected market category tab
       if (selectedMarketCategory !== 'all') {
         if (selectedMarketCategory === '1X2' && !['1', 'X', '2'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'OU25' && !['Over2.5', 'Under2.5', 'Over1.5', 'Under1.5', 'Over3.5', 'Under3.5'].includes(sig.pick)) return;
@@ -91,12 +85,10 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
       fallbackCandidates.push({ match: m, signal: sig });
 
       if (currentObjective === 'PROBABILITY') {
-        // En modo Mayor Probabilidad: exige el umbral de probabilidad
         if (sig.modelProb >= minProbThreshold) {
           allCandidates.push({ match: m, signal: sig });
         }
       } else {
-        // En modo Puro Valor: exige el umbral de ventaja (edge %) dentro del cap (+activeProfile.minEdge% a +10.0%)
         if (sig.edgePct >= activeProfile.minEdge && sig.edgePct <= 10.0) {
           allCandidates.push({ match: m, signal: sig });
         }
@@ -104,19 +96,15 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     });
   });
 
-  // Choose list: if allCandidates is empty in probability mode, fallback to top probability candidates
   const listToUse = allCandidates.length > 0 ? allCandidates : fallbackCandidates;
 
-  // Sort candidates based on currentObjective
   listToUse.sort((a, b) => {
     if (currentObjective === 'PROBABILITY') {
-      // Prioritize highest model probability
       if (b.signal.modelProb !== a.signal.modelProb) {
         return b.signal.modelProb - a.signal.modelProb;
       }
       return b.signal.edgePct - a.signal.edgePct;
     } else {
-      // Mode VALUE: Sort by double signal then edgePct descending (all are <= 10%)
       if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
       if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
       return b.signal.edgePct - a.signal.edgePct;
@@ -127,108 +115,151 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
-      {/* Streamlined Top Bar */}
+      {/* Top Header Bar (Matches VariablesAndFiltersTab & SettingsTab design) */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-            <Award className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span>{currentObjective === 'PROBABILITY' ? 'Pronósticos por Mayor Probabilidad' : 'Pronósticos con Puro Valor'}</span>
-          </h2>
-          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/20 font-medium">
-            {currentObjective === 'PROBABILITY' 
-              ? `Mayor Probabilidad (≥${(minProbThreshold * 100).toFixed(0)}%)` 
-              : `4 Mercados Clave (+${activeProfile.minEdge}% min edge)`}
+        <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
+          <Award className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+          <span>
+            {currentObjective === 'PROBABILITY'
+              ? 'Selección por Mayor Probabilidad'
+              : 'Selección de Puro Valor (EV+)'}
+          </span>
+        </h2>
+
+        <div className="flex items-center gap-2">
+          {onOpenMonteCarlo && (
+            <button
+              type="button"
+              onClick={onOpenMonteCarlo}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
+              <span>Simulador Monte Carlo</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Control & Market Filter Card (Same style as VariablesAndFiltersTab) */}
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Target className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+            <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+              Módulos Estadísticos y Criterio Activo
+            </span>
+          </div>
+          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 w-fit">
+            {currentObjective === 'PROBABILITY'
+              ? `Objetivo: Mayor Probabilidad (≥${(minProbThreshold * 100).toFixed(0)}%)`
+              : `Objetivo: Puro Valor (+${activeProfile.minEdge}% a +10.0% máx)`}
           </span>
         </div>
 
-        {/* Objective Switcher */}
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+        {/* Objective Switcher Cards (Compact 2-column selector matching VariablesAndFiltersTab) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => handleToggleObjective('VALUE')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+            className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
               currentObjective === 'VALUE'
-                ? 'bg-emerald-600 text-white font-semibold shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-500/10 ring-1 ring-emerald-500/25'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
-            <span>💎</span>
-            <span>Por Valor</span>
+            <div>
+              <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>💎</span>
+                <span>Puro Valor de Mercado (EV+)</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Ventaja matemática frente a cuota justa (Cap +10.0%)
+              </div>
+            </div>
+            {currentObjective === 'VALUE' && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white flex items-center gap-1 shrink-0">
+                <Check className="w-3 h-3" /> Activo
+              </span>
+            )}
           </button>
+
           <button
             type="button"
             onClick={() => handleToggleObjective('PROBABILITY')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+            className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
               currentObjective === 'PROBABILITY'
-                ? 'bg-emerald-600 text-white font-semibold shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-500/10 ring-1 ring-emerald-500/25'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
-            <span>🎯</span>
-            <span>Mayor Probabilidad</span>
+            <div>
+              <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>🎯</span>
+                <span>Mayor Probabilidad de Acierto</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Prioriza pronósticos con mayor porcentaje de éxito
+              </div>
+            </div>
+            {currentObjective === 'PROBABILITY' && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white flex items-center gap-1 shrink-0">
+                <Check className="w-3 h-3" /> Activo
+              </span>
+            )}
           </button>
         </div>
-      </div>
 
-      {/* Multi-Engine Market Filters & Monte Carlo Button */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        {/* Market Category Filter Buttons */}
+        <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap gap-1.5">
           {[
             { id: 'all', label: 'Todos los Mercados' },
-            { id: '1X2', label: '⚽ 1X2 (Dixon-Coles)' },
-            { id: 'OU25', label: '⚽ Goles O/U (Dixon-Coles)' },
-            { id: 'BTTS', label: '⚽ Ambos Marcan' },
-            { id: 'CORNERS', label: '🚩 Córners (Poisson 10P)' },
-            { id: 'CARDS', label: '🟨 Tarjetas (Binomial Neg.)' },
-            { id: 'AH', label: '⚖️ Hándicap Asiático' },
-          ].map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => setSelectedMarketCategory(cat.id)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                selectedMarketCategory === cat.id
-                  ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs'
-                  : 'bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              {cat.label}
-            </button>
-          ))}
+            { id: '1X2', label: '1X2 (Dixon-Coles)' },
+            { id: 'OU25', label: 'Goles O/U (Dixon-Coles)' },
+            { id: 'BTTS', label: 'Ambos Marcan' },
+            { id: 'CORNERS', label: 'Córners (Poisson 10P)' },
+            { id: 'CARDS', label: 'Tarjetas (Binomial Neg.)' },
+            { id: 'AH', label: 'Hándicap Asiático' },
+          ].map((cat) => {
+            const isSelected = selectedMarketCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSelectedMarketCategory(cat.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
+                  isSelected
+                    ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 font-semibold'
+                    : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-300'
+                }`}
+              >
+                {isSelected && <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
+                <span>{cat.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {onOpenMonteCarlo && (
-          <button
-            onClick={onOpenMonteCarlo}
-            className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-            title="Abrir Simulador Monte Carlo & Riesgo de Ruina"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Simulador Monte Carlo</span>
-          </button>
+        {currentObjective === 'VALUE' && (
+          <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-600 dark:text-amber-400">
+            <span className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Alerta: El modelo no tiene en cuenta lesiones ni alineaciones.</span>
+            </span>
+            <span className="font-mono text-[10px]">
+              🛡️ Cap de seguridad: Ignorando edges &gt; +10.0%
+            </span>
+          </div>
         )}
       </div>
 
-      {/* Rule 4 & Rule 1: Mandatory Lineup Warning + Edge Cap Banner */}
-      {currentObjective === 'VALUE' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-medium">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-            <span><strong>Alerta:</strong> El modelo no tiene en cuenta lesiones ni alineaciones.</span>
-          </div>
-          <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400">
-            🛡️ Cap de Seguridad: Ignorando edges &gt; +10.0%
-          </span>
-        </div>
-      )}
-
-      {/* Grid of Picks */}
+      {/* Grid of Picks (Styled identically to VariablesAndFiltersTab & SettingsTab cards) */}
       {isLoading ? (
-        <div className="py-16 text-center text-slate-500 dark:text-slate-400 text-sm">
-          Calculando probabilidades Dixon-Coles en tiempo real...
+        <div className="p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 text-center text-slate-500 dark:text-slate-400 text-xs font-mono">
+          Calculando modelos Dixon-Coles (Goles), Poisson (Córners 10P) y Binomial Negativa (Tarjetas)...
         </div>
       ) : topPicks.length === 0 ? (
-        <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-slate-500 dark:text-slate-400">
-          No hay pronósticos que alcancen los filtros seleccionados para la fecha de hoy dentro del límite de seguridad (+10% max edge).
+        <div className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 text-center text-slate-500 dark:text-slate-400 text-xs">
+          No hay pronósticos disponibles en esta categoría dentro del límite de seguridad (+10% max edge).
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -239,179 +270,149 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
             const isExpanded = expandedIndex === idx;
 
+            const engineLabel =
+              sig.modelEngine === 'POISSON_CORNERS_10G'
+                ? '🚩 Poisson Córners (Últ. 10 ESPN)'
+                : sig.modelEngine === 'NEG_BINOMIAL_CARDS_REF'
+                ? '🟨 Binomial Negativa (Árbitro + Faltas)'
+                : '⚽ Dixon-Coles & Matriz de Poisson';
+
             return (
               <div
                 key={`${match.id}_${sig.pick}_${idx}`}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 space-y-3 hover:border-slate-300 dark:hover:border-slate-700 transition shadow-xs"
+                className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 hover:border-slate-300 dark:hover:border-slate-700 transition shadow-xs flex flex-col justify-between"
               >
-                {/* Match Header */}
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 truncate">{match.leagueName}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                    <Clock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
-                    <span>{dateStr} {timeStr}</span>
-                  </div>
-                </div>
-
-                {/* Teams Row */}
-                <div className="flex items-center justify-between gap-2 py-1">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <img
-                      src={match.homeTeam.logo}
-                      alt=""
-                      className="w-5 h-5 object-contain shrink-0"
-                      onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                    />
-                    <span className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">{match.homeTeam.name}</span>
-                  </div>
-                  <span className="text-xs text-slate-400 font-medium">vs</span>
-                  <div className="flex items-center gap-2 justify-end min-w-0">
-                    <span className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">{match.awayTeam.name}</span>
-                    <img
-                      src={match.awayTeam.logo}
-                      alt=""
-                      className="w-5 h-5 object-contain shrink-0"
-                      onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                    />
-                  </div>
-                </div>
-
-                {/* Real-world Execution Badges: CLV, Steam/Movement, Liquidity */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                  {sig.oddsMovement === 'DROPPING' && (
-                    <span className="px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 font-bold flex items-center gap-1">
-                      <TrendingDown className="w-3 h-3 text-blue-500" />
-                      <span>Steam / Cuota Cayendo ({sig.oddsMovementPct}%)</span>
+                <div className="space-y-3">
+                  {/* Card Top Bar */}
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] truncate">
+                      {match.leagueFlag} {match.leagueName}
                     </span>
-                  )}
-
-                  {sig.clvEstimatedPct !== undefined && sig.clvEstimatedPct > 0 && (
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 font-bold flex items-center gap-1">
-                      <ShieldCheck className="w-3 h-3 text-emerald-500" />
-                      <span>CLV +{sig.clvEstimatedPct}% vs Sharp</span>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 shrink-0">
+                      <Clock className="w-3 h-3" />
+                      <span>{dateStr} {timeStr}</span>
                     </span>
-                  )}
-
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-medium flex items-center gap-1">
-                    <span className={`h-1.5 w-1.5 rounded-full ${sig.liquidityTier === 'ALTA' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                    <span>Liq. {sig.liquidityTier || 'ALTA'} ({sig.executionViabilityScore ?? 92}/100)</span>
-                  </span>
-                </div>
-
-                {/* Stale Odds Warning Banner */}
-                {sig.isStaleWarning && (
-                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-[11px] flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span>{sig.staleWarningText}</span>
-                  </div>
-                )}
-
-                {/* Pick & Metrics Row */}
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-medium">{sig.marketName}</div>
-                    <div className="text-sm font-black text-slate-900 dark:text-white truncate">{sig.selectionName}</div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0 font-mono text-right">
-                    <div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota</div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">@{sig.bestOdds.toFixed(2)}</div>
+                  {/* Teams Row */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img
+                        src={match.homeTeam.logo}
+                        alt=""
+                        className="w-5 h-5 object-contain shrink-0"
+                        onError={(e) => {
+                          (e.target as HTMLElement).style.display = 'none';
+                        }}
+                      />
+                      <span className="font-bold text-slate-900 dark:text-white text-xs sm:text-sm truncate">
+                        {match.homeTeam.name}
+                      </span>
                     </div>
-
-                    <div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {currentObjective === 'PROBABILITY' ? 'Probabilidad' : 'Ventaja'}
-                      </div>
-                      <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                        {currentObjective === 'PROBABILITY'
-                          ? `${(sig.modelProb * 100).toFixed(0)}%`
-                          : `+${sig.edgePct.toFixed(1)}%`}
-                      </div>
+                    <span className="text-[11px] font-mono text-slate-400">VS</span>
+                    <div className="flex items-center gap-2 justify-end min-w-0">
+                      <span className="font-bold text-slate-900 dark:text-white text-xs sm:text-sm truncate">
+                        {match.awayTeam.name}
+                      </span>
+                      <img
+                        src={match.awayTeam.logo}
+                        alt=""
+                        className="w-5 h-5 object-contain shrink-0"
+                        onError={(e) => {
+                          (e.target as HTMLElement).style.display = 'none';
+                        }}
+                      />
                     </div>
+                  </div>
 
-                    <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Sugerido</div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-slate-200">
-                        {formatCurrency(sig.recommendedStake)}
+                  {/* Inner Pick Box (Matches SettingsTab & VariablesAndFiltersTab inner inputs/boxes) */}
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold truncate">
+                        {engineLabel}
+                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                        {sig.selectionName}
                       </div>
                     </div>
-                  </div>
-                </div>
 
-                {/* Statistical Engine Projection Context (Dixon-Coles vs Poisson Corners vs NegBinomial Cards) */}
-                {sig.secondaryProjectionText ? (
-                  <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-950/80 border border-slate-200/70 dark:border-slate-800/70 text-slate-600 dark:text-slate-300 font-mono">
-                    {sig.secondaryProjectionText}
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between text-[11px] px-1 text-slate-500 dark:text-slate-400 font-mono">
-                    <div>
-                      Dixon-Coles xG: <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedHome?.toFixed(2) || match.prediction.expectedHomeGoals.toFixed(2)}</span> vs{' '}
-                      <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedAway?.toFixed(2) || match.prediction.expectedAwayGoals.toFixed(2)}</span>
-                    </div>
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">
-                      {sig.fatigueImpactText || 'Condición física óptima'}
-                    </div>
-                  </div>
-                )}
-
-                {/* Rule 4: Lineup & Injury Warning inside pick card */}
-                {currentObjective === 'VALUE' && (
-                  <div className="text-[10px] text-amber-600 dark:text-amber-400 bg-amber-500/5 border border-amber-500/20 px-2.5 py-1 rounded-lg flex items-center gap-1.5 font-sans">
-                    <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
-                    <span>Alerta: El modelo no tiene en cuenta lesiones ni alineaciones.</span>
-                  </div>
-                )}
-
-                {/* Collapsible Quantitative Breakdown */}
-                <button
-                  onClick={() => setExpandedIndex(isExpanded ? null : idx)}
-                  className="w-full pt-1.5 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
-                >
-                  <span>Análisis Cuantitativo & Kelly Fraccional</span>
-                  {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-
-                {isExpanded && (
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs font-mono animate-in fade-in">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center p-2 rounded-lg bg-slate-50 dark:bg-slate-950">
+                    <div className="flex items-center gap-3 shrink-0 font-mono text-right">
                       <div>
-                        <div className="text-[10px] text-slate-400 font-sans">Prob. Modelo</div>
-                        <div className="font-bold text-emerald-600 dark:text-emerald-400">
-                          {(sig.modelProb * 100).toFixed(1)}%
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota</div>
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                          @{sig.bestOdds.toFixed(2)}
                         </div>
                       </div>
+
                       <div>
-                        <div className="text-[10px] text-slate-400 font-sans">Prob. Implícita</div>
-                        <div className="font-bold text-slate-600 dark:text-slate-400">
-                          {(sig.impliedProb * 100).toFixed(1)}%
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {currentObjective === 'PROBABILITY' ? 'Prob.' : 'Edge'}
+                        </div>
+                        <div className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                          {currentObjective === 'PROBABILITY'
+                            ? `${(sig.modelProb * 100).toFixed(0)}%`
+                            : `+${sig.edgePct.toFixed(1)}%`}
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400 font-sans">Ventaja Neta</div>
-                        <div className="font-bold text-emerald-600 dark:text-emerald-400">
-                          +{sig.edgePct.toFixed(1)}%
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400 font-sans">Kelly Fraccional</div>
-                        <div className="font-bold text-slate-800 dark:text-slate-200">
-                          {(sig.kellyFraction * 100).toFixed(2)}%
+
+                      <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Stake</div>
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                          {formatCurrency(sig.recommendedStake)}
                         </div>
                       </div>
                     </div>
+                  </div>
 
-                    {sig.beatsPinnacle && (
-                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 font-sans font-medium">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                        <span>Bate la cuota justa sin margen de Pinnacle.</span>
-                      </div>
+                  {/* Statistical Projection Context */}
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono leading-snug">
+                    {sig.secondaryProjectionText ? (
+                      <span>{sig.secondaryProjectionText}</span>
+                    ) : (
+                      <span>
+                        Dixon-Coles xG: <strong className="text-slate-800 dark:text-slate-200">{sig.xGExpectedHome?.toFixed(2) || match.prediction.expectedHomeGoals.toFixed(2)}</strong> vs{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">{sig.xGExpectedAway?.toFixed(2) || match.prediction.expectedAwayGoals.toFixed(2)}</strong> • {sig.fatigueImpactText || 'Descanso óptimo'}
+                      </span>
                     )}
                   </div>
-                )}
+                </div>
+
+                {/* Card Footer (Matches VariablesAndFiltersTab footer divider) */}
+                <div className="pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-mono">
+                      Prob. Modelo: {(sig.modelProb * 100).toFixed(1)}% vs Implícita: {(sig.impliedProb * 100).toFixed(1)}%
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                      className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 text-[11px] font-medium cursor-pointer"
+                    >
+                      <span>{isExpanded ? 'Ocultar' : 'Detalles'}</span>
+                      {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] space-y-1.5 font-mono">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Casa de referencia:</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{sig.bookmaker} (@{sig.bestOdds.toFixed(2)})</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Fracción Kelly (1/4):</span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">{(sig.kellyFraction * 100).toFixed(2)}% ({formatCurrency(sig.recommendedStake)})</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Marcador más probable (DC):</span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {match.prediction.primaryScore.home}-{match.prediction.primaryScore.away} ({(match.prediction.primaryScore.prob * 100).toFixed(1)}%)
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             );
           })}

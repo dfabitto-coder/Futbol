@@ -44,16 +44,8 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
           <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-bold">
             <Activity className="w-4 h-4" />
           </div>
-          <span className="font-extrabold text-slate-900 dark:text-slate-100 text-sm tracking-tight">
-            KVANTBET
-          </span>
-        </div>
-
-        {/* Bankroll */}
-        <div className="flex items-center gap-2 font-mono text-xs">
-          <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">Banca:</span>
-          <span className="font-bold text-slate-900 dark:text-slate-200">
-            {bankroll.totalBankroll.toLocaleString()} {bankroll.currency}
+          <span className="font-extrabold text-slate-900 dark:text-slate-100 text-base tracking-tight">
+            Futbol
           </span>
         </div>
 

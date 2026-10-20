@@ -28,6 +28,10 @@ import {
   DEFAULT_BANKROLL,
   evaluateAllSignals,
 } from '../engine/valueBetting';
+import {
+  fetchMatchesDirectlyFromEspn,
+  LEAGUES_CONFIG,
+} from './espnDirect';
 
 const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_';
 const CLIENT_CACHE_TTL_MS = 25 * 60 * 1000;
@@ -74,13 +78,32 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
   if (league !== 'all') queryParams.set('league', league);
   if (forceRefresh) queryParams.set('refresh', 'true');
 
-  const response = await fetch(`/api/matches?${queryParams.toString()}`, { headers });
-  if (!response.ok) {
-    throw new Error(`Error en servidor: ${response.statusText}`);
+  let rawMatches: any[] = [];
+
+  try {
+    const response = await fetch(`/api/matches?${queryParams.toString()}`, { headers });
+    if (response.ok) {
+      const data = await response.json();
+      if (Array.isArray(data.matches) && data.matches.length > 0) {
+        rawMatches = data.matches;
+      }
+    }
+  } catch (err) {
+    console.info('Backend API unavailable (e.g. static host/Vercel), using direct live ESPN source.');
   }
 
-  const data = await response.json();
-  const rawMatches: any[] = data.matches || [];
+  // Resilient fallback: fetch directly from ESPN public API (works 100% on Vercel, Netlify, etc.)
+  if (rawMatches.length === 0) {
+    try {
+      rawMatches = await fetchMatchesDirectlyFromEspn(league);
+    } catch (espnErr) {
+      console.warn('Direct ESPN fetch error:', espnErr);
+    }
+  }
+
+  if (rawMatches.length === 0) {
+    throw new Error('No se pudieron cargar partidos. Revisa tu conexión a internet.');
+  }
 
   const enriched = enrichMatchesWithEngine(rawMatches, weights, bankroll, top5Count);
 
@@ -399,13 +422,16 @@ export async function autoValidateWithESPN(records: any[]): Promise<any[]> {
 export async function fetchLeagues(): Promise<LeagueInfo[]> {
   try {
     const res = await fetch('/api/leagues');
-    if (!res.ok) throw new Error('Failed to fetch leagues');
-    const data = await res.json();
-    return data.leagues || [];
-  } catch (err) {
-    console.error('Error fetching leagues:', err);
-    return [];
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.leagues) && data.leagues.length > 0) {
+        return data.leagues;
+      }
+    }
+  } catch {
+    // Backend API unavailable; fallback to local config
   }
+  return LEAGUES_CONFIG as unknown as LeagueInfo[];
 }
 
 export async function fetchDataSourceHealth(): Promise<DataSourceHealth[]> {

@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "KvantBet Football Quantitative Terminal",
-  "short_name": "KvantBet",
+  "name": "Futbol",
+  "short_name": "Futbol",
   "description": "Terminal cuantitativo y modelo probabilístico de fútbol para análisis de valor, gestión Kelly 1/4 y benchmark sharp de Pinnacle.",
   "start_url": "/",
   "scope": "/",

@@ -14,8 +14,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'KvantBet Football Quantitative Terminal',
-          short_name: 'KvantBet',
+          name: 'Futbol',
+          short_name: 'Futbol',
           description: 'Terminal cuantitativo de análisis probabilístico de fútbol con modelo supervisado Dixon-Coles, benchmark Pinnacle desmargenado y gestión Kelly 1/4.',
           theme_color: '#090d16',
           background_color: '#090d16',

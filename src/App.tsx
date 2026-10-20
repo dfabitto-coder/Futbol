@@ -169,7 +169,7 @@ export function App() {
         localStorage.setItem('kvantbet_bankroll', JSON.stringify(updated));
       } catch (e) {}
       if (currentUserEmail) {
-        saveUserDataToFirestore(currentUserEmail, { bankroll: updated }).catch(console.error);
+        saveUserDataToFirestore(currentUserEmail, updated).catch(console.error);
       }
       return updated;
     });
@@ -465,6 +465,19 @@ export function App() {
   // Counts for tabs
   const liveCount = useMemo(() => matches.filter((m) => m.status === 'live').length, [matches]);
 
+  // All active signals for Monte Carlo simulation
+  const allActiveSignals = useMemo(() => {
+    const list: ValueEdgeSignal[] = [];
+    matches.forEach((m) => {
+      (m.prediction?.allSignals || []).forEach((s) => {
+        if (s.edgePct >= activeProfile.minEdge) {
+          list.push(s);
+        }
+      });
+    });
+    return list;
+  }, [matches, activeProfile.minEdge]);
+
   return (
     <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>
       {/* Offline Status Warning */}
@@ -481,6 +494,7 @@ export function App() {
         isDark={isDark}
         onToggleTheme={handleToggleTheme}
         evaluatedCount={evaluatedMatches.length}
+        onOpenMonteCarlo={() => setIsMonteCarloOpen(true)}
       />
 
       {/* Minimalist Horizontal Tab Navigation Bar: 5 Streamlined Tabs */}
@@ -512,6 +526,7 @@ export function App() {
             bankroll={bankroll}
             activeProfile={activeProfile}
             isLoading={isLoading}
+            onOpenMonteCarlo={() => setIsMonteCarloOpen(true)}
           />
         )}
 
@@ -586,6 +601,15 @@ export function App() {
         weights={weights}
         lastSyncedAt={lastSyncedAt}
         isAutoSaving={isAutoSaving}
+      />
+
+      {/* Monte Carlo Simulation Modal (Idea 3: Stress test & Dynamic Kelly) */}
+      <MonteCarloModal
+        isOpen={isMonteCarloOpen}
+        onClose={() => setIsMonteCarloOpen(false)}
+        signals={allActiveSignals}
+        bankroll={bankroll}
+        onApplyDynamicKelly={handleApplyDynamicKelly}
       />
     </div>
   );

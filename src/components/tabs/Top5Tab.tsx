@@ -32,6 +32,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
   bankroll,
   activeProfile,
   isLoading,
+  onOpenMonteCarlo,
 }) => {
   const [selectedMarketCategory, setSelectedMarketCategory] = useState<string>('all');
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);

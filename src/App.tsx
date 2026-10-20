@@ -80,6 +80,8 @@ const DEFAULT_PROFILES: SearchProfile[] = [
       'AsianHandicap',
       'CleanSheet',
       'Combo',
+      'Corners',
+      'Cards',
     ],
     top5Count: 5,
     filterObjective: 'VALUE',

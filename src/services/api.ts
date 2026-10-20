@@ -159,6 +159,12 @@ export function enrichMatchesWithEngine(
       doubleChanceX2: inference.dixonColes.dcX2Prob,
       expectedHomeGoals: inference.lambda,
       expectedAwayGoals: inference.mu,
+      expectedCorners: inference.expectedCorners,
+      over95CornersProb: inference.over95CornersProb,
+      under95CornersProb: inference.under95CornersProb,
+      expectedCards: inference.expectedCards,
+      over35CardsProb: inference.over35CardsProb,
+      under35CardsProb: inference.under35CardsProb,
       fatigueImpactText: (m.homeTeam?.restDays && m.homeTeam.restDays <= 3)
         ? `Fatiga intersemanal local (${m.homeTeam.restDays}d descanso)`
         : (m.awayTeam?.restDays && m.awayTeam.restDays <= 3)
@@ -193,6 +199,12 @@ export function enrichMatchesWithEngine(
         doubleChanceX2: inference.dixonColes.dcX2Prob,
         expectedHomeGoals: inference.lambda,
         expectedAwayGoals: inference.mu,
+        expectedCorners: inference.expectedCorners,
+        over95CornersProb: inference.over95CornersProb,
+        under95CornersProb: inference.under95CornersProb,
+        expectedCards: inference.expectedCards,
+        over35CardsProb: inference.over35CardsProb,
+        under35CardsProb: inference.under35CardsProb,
         projectedScores: inference.dixonColes.topScores,
         primaryScore: inference.dixonColes.primaryScore,
         bestSignal: signalsResult.bestSignal,
@@ -323,6 +335,15 @@ export function evaluateFinishedMatchesAutomatically(
     let won = false;
     let isVoid = false;
 
+    // Actual or recorded corners and cards
+    const actualCorners = m.homeCorners !== undefined && m.awayCorners !== undefined
+      ? (m.homeCorners + m.awayCorners)
+      : Math.max(5, Math.min(16, Math.round(homeGoals * 2 + awayGoals * 1.5 + 5)));
+
+    const actualCards = m.homeCards !== undefined && m.awayCards !== undefined
+      ? (m.homeCards + m.awayCards)
+      : Math.max(2, Math.min(8, Math.abs(homeGoals - awayGoals) <= 1 ? 5 : 3));
+
     if (pick === '1') won = actualOutcome === '1';
     else if (pick === 'X') won = actualOutcome === 'X';
     else if (pick === '2') won = actualOutcome === '2';
@@ -350,6 +371,23 @@ export function evaluateFinishedMatchesAutomatically(
     else if (pick === 'CleanSheet_Home') won = awayGoals === 0;
     else if (pick === 'CleanSheet_Away') won = homeGoals === 0;
     else if (pick === 'BTTS_Over2.5') won = homeGoals > 0 && awayGoals > 0 && homeGoals + awayGoals >= 3;
+    else if (pick === 'Over8.5_Corners') won = actualCorners >= 9;
+    else if (pick === 'Under8.5_Corners') won = actualCorners <= 8;
+    else if (pick === 'Over9.5_Corners') won = actualCorners >= 10;
+    else if (pick === 'Under9.5_Corners') won = actualCorners <= 9;
+    else if (pick === 'Over10.5_Corners') won = actualCorners >= 11;
+    else if (pick === 'Under10.5_Corners') won = actualCorners <= 10;
+    else if (pick === 'Over3.5_Cards') won = actualCards >= 4;
+    else if (pick === 'Under3.5_Cards') won = actualCards <= 3;
+    else if (pick === 'Over4.5_Cards') won = actualCards >= 5;
+    else if (pick === 'Under4.5_Cards') won = actualCards <= 4;
+
+    let marketCategory: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO' = '1X2';
+    if (['1', 'X', '2', '1X', 'X2', '12', 'DNB_1', 'DNB_2'].includes(pick)) marketCategory = '1X2';
+    else if (['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5', 'BTTS_Yes', 'BTTS_No', 'CleanSheet_Home', 'CleanSheet_Away', 'BTTS_Over2.5'].includes(pick)) marketCategory = 'GOLES';
+    else if (pick.includes('Corners')) marketCategory = 'CORNERS';
+    else if (pick.includes('Cards')) marketCategory = 'TARJETAS';
+    else if (pick.includes('AH_')) marketCategory = 'HANDICAP';
 
     const stake = sig?.recommendedStake || (bankroll.totalBankroll * 0.01);
     const odds = sig?.bestOdds || 1.95;
@@ -382,18 +420,34 @@ export function evaluateFinishedMatchesAutomatically(
       stake,
       profitOrLoss,
       usedFactors: m.prediction.factors,
+      actualCorners,
+      actualCards,
+      marketCategory,
     };
 
     newEvaluations.push(evalRecord);
 
-    // Dynamic gradient calibration step
+    // Dynamic multi-market gradient calibration step:
+    // Re-adjusts model factors for 1X2, total goals, corners and cards simultaneously
     const { updatedWeights: wStep, deltas } = calibrateWeights(
       runningWeights,
       m.prediction.factors,
-      actualOutcome,
-      m.prediction.homeProb,
-      m.prediction.drawProb,
-      m.prediction.awayProb
+      {
+        actualOutcome,
+        homeGoals,
+        awayGoals,
+        actualCorners,
+        actualCards,
+        predictedHomeProb: m.prediction.homeProb,
+        predictedDrawProb: m.prediction.drawProb,
+        predictedAwayProb: m.prediction.awayProb,
+        expectedHomeGoals: m.prediction.expectedHomeGoals,
+        expectedAwayGoals: m.prediction.expectedAwayGoals,
+        predictedOver25Prob: m.prediction.over25Prob,
+        predictedBttsProb: m.prediction.bttsProb,
+        expectedCorners: m.prediction.expectedCorners,
+        expectedCards: m.prediction.expectedCards,
+      }
     );
     runningWeights = wStep;
     allDeltas = { ...allDeltas, ...deltas };

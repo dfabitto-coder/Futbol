@@ -162,6 +162,8 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
     { key: 'AsianHandicap', label: 'Hándicap Asiático' },
     { key: 'CleanSheet', label: 'Portería a Cero' },
     { key: 'Combo', label: 'Combo BTTS + Over' },
+    { key: 'Corners', label: 'Córners (Saques de Esquina)' },
+    { key: 'Cards', label: 'Tarjetas (Amonestaciones)' },
   ];
 
   return (
@@ -185,25 +187,6 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
         </div>
       </div>
 
-      {/* Profile quick buttons */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-        {profiles.map((p) => (
-          <button
-            key={p.id}
-            onClick={() => {
-              onSelectProfile(p);
-              setProfileForm({ ...p });
-            }}
-            className={`px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
-              profileForm.id === p.id
-                ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs'
-                : 'bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            {p.name}
-          </button>
-        ))}
-      </div>
 
       {/* Selector Principal: Por Puro Valor vs Mayor Probabilidad */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-3">

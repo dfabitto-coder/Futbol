@@ -289,6 +289,47 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Multi-Market Learning Breakdown */}
+        <div className="mt-2.5 pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 space-y-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block font-mono">
+            Dimensiones Reajustadas en Cada Partido (Multi-Mercado):
+          </span>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                <span>🏆</span> 1X2 / Ganador
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Calibra localía, Elo y momentum reciente.
+              </div>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                <span>⚽</span> Goles & BTTS
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Calibra xG ataque, solidez defensiva y conversión.
+              </div>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                <span>🚩</span> Córners
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Calibra ritmo de posesión y verticalidad de bandas.
+              </div>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                <span>🟨</span> Tarjetas
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Calibra tensión competitiva y faltas tácticas.
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Optional Collapsible: Algorithm Weights (16 factors) */}

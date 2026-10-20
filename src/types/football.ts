@@ -124,7 +124,17 @@ export type BetPick =
   | 'AH_+1.5_Away'
   | 'CleanSheet_Home'
   | 'CleanSheet_Away'
-  | 'BTTS_Over2.5';
+  | 'BTTS_Over2.5'
+  | 'Over8.5_Corners'
+  | 'Under8.5_Corners'
+  | 'Over9.5_Corners'
+  | 'Under9.5_Corners'
+  | 'Over10.5_Corners'
+  | 'Under10.5_Corners'
+  | 'Over3.5_Cards'
+  | 'Under3.5_Cards'
+  | 'Over4.5_Cards'
+  | 'Under4.5_Cards';
 
 export interface ValueEdgeSignal {
   pick: BetPick;
@@ -213,6 +223,12 @@ export interface ModelPrediction {
   doubleChanceX2?: number;
   expectedHomeGoals: number;
   expectedAwayGoals: number;
+  expectedCorners?: number;
+  over95CornersProb?: number;
+  under95CornersProb?: number;
+  expectedCards?: number;
+  over35CardsProb?: number;
+  under35CardsProb?: number;
   projectedScores: Array<{ home: number; away: number; prob: number }>;
   primaryScore: { home: number; away: number; prob: number };
   bestSignal?: ValueEdgeSignal;
@@ -236,6 +252,10 @@ export interface Match {
   awayTeam: TeamStats;
   homeScore?: number;
   awayScore?: number;
+  homeCorners?: number;
+  awayCorners?: number;
+  homeCards?: number;
+  awayCards?: number;
   odds: BookmakerOdds[];
   marketAnalysis: MarketAnalysis;
   prediction: ModelPrediction;
@@ -292,6 +312,9 @@ export interface EvaluatedMatch {
   stake: number;
   profitOrLoss: number;
   usedFactors: QuantitativeFactors;
+  actualCorners?: number;
+  actualCards?: number;
+  marketCategory?: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
 }
 
 export interface ModelVersionRecord {
@@ -355,7 +378,9 @@ export type SupportedMarketKey =
   | 'DNB'
   | 'AsianHandicap'
   | 'CleanSheet'
-  | 'Combo';
+  | 'Combo'
+  | 'Corners'
+  | 'Cards';
 
 export type FilterObjective = 'VALUE' | 'PROBABILITY';
 

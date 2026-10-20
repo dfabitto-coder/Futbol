@@ -193,6 +193,17 @@ export function computeTopDrivers(
   }));
 }
 
+export function calculatePoissonTail(mean: number, threshold: number): number {
+  if (mean <= 0) return 0.05;
+  let sumBelow = 0;
+  for (let k = 0; k < threshold; k++) {
+    let logP = -mean + k * Math.log(mean);
+    for (let i = 1; i <= k; i++) logP -= Math.log(i);
+    sumBelow += Math.exp(logP);
+  }
+  return Math.max(0.04, Math.min(0.96, Number((1 - sumBelow).toFixed(3))));
+}
+
 export function runModelInference(
   home: TeamStats,
   away: TeamStats,
@@ -202,6 +213,12 @@ export function runModelInference(
   factors: QuantitativeFactors;
   lambda: number;
   mu: number;
+  expectedCorners: number;
+  over95CornersProb: number;
+  under95CornersProb: number;
+  expectedCards: number;
+  over35CardsProb: number;
+  under35CardsProb: number;
   topDrivers: Array<{ factorName: string; impact: string; weight: number }>;
   confidenceInterval: { minProb: number; maxProb: number };
 } {
@@ -209,6 +226,22 @@ export function runModelInference(
   const { lambda, mu } = calculateExpectedGoals(factors, weights);
   const dixonColes = calculateDixonColes(lambda, mu, -0.11);
   const topDrivers = computeTopDrivers(factors, weights);
+
+  // Projected Corners (driven by attacking rhythm, wing play, shot efficiency)
+  const expectedCorners = Math.max(
+    6.0,
+    Math.min(14.5, Number((9.5 + factors.possessionShotEfficiency * 1.6 + factors.volatilityIndexFactor * 0.9).toFixed(1)))
+  );
+  const over95CornersProb = calculatePoissonTail(expectedCorners, 10);
+  const under95CornersProb = Number((1 - over95CornersProb).toFixed(3));
+
+  // Projected Cards (driven by competitive tension, disciplinary context, key absences)
+  const expectedCards = Math.max(
+    2.0,
+    Math.min(8.0, Number((4.1 + Math.abs(factors.competitiveContext) * 1.8 + Math.abs(factors.keyAbsencePenalty) * 1.2).toFixed(1)))
+  );
+  const over35CardsProb = calculatePoissonTail(expectedCards, 4);
+  const under35CardsProb = Number((1 - over35CardsProb).toFixed(3));
 
   // Confidence interval (+/- 3.5% uncertainty range)
   const maxP = Math.max(dixonColes.homeProb, dixonColes.awayProb, dixonColes.drawProb);
@@ -222,29 +255,91 @@ export function runModelInference(
     factors,
     lambda,
     mu,
+    expectedCorners,
+    over95CornersProb,
+    under95CornersProb,
+    expectedCards,
+    over35CardsProb,
+    under35CardsProb,
     topDrivers,
     confidenceInterval,
   };
 }
 
+export interface MatchCalibrationContext {
+  actualOutcome: '1' | 'X' | '2';
+  homeGoals?: number;
+  awayGoals?: number;
+  actualCorners?: number;
+  actualCards?: number;
+  predictedHomeProb?: number;
+  predictedDrawProb?: number;
+  predictedAwayProb?: number;
+  expectedHomeGoals?: number;
+  expectedAwayGoals?: number;
+  predictedOver25Prob?: number;
+  predictedBttsProb?: number;
+  expectedCorners?: number;
+  expectedCards?: number;
+}
+
 /**
- * Supervised calibration update via gradient step
+ * Supervised multi-market calibration update via bounded gradient descent
+ * Adjusts weights across: 1X2, Total Goals (Over/Under/BTTS), Corners & Cards.
  */
 export function calibrateWeights(
   currentWeights: ModelWeights,
   factors: QuantitativeFactors,
-  actualOutcome: '1' | 'X' | '2',
-  predictedHomeProb: number,
-  predictedDrawProb: number,
-  predictedAwayProb: number,
+  contextOrOutcome: '1' | 'X' | '2' | MatchCalibrationContext,
+  legacyHomeProb: number = 0.45,
+  legacyDrawProb: number = 0.28,
+  legacyAwayProb: number = 0.27,
   learningRate: number = 0.015
 ): { updatedWeights: ModelWeights; deltas: Record<string, { from: number; to: number }> } {
+  // Normalize context
+  const ctx: MatchCalibrationContext =
+    typeof contextOrOutcome === 'object'
+      ? contextOrOutcome
+      : {
+          actualOutcome: contextOrOutcome,
+          predictedHomeProb: legacyHomeProb,
+          predictedDrawProb: legacyDrawProb,
+          predictedAwayProb: legacyAwayProb,
+        };
+
+  const actualOutcome = ctx.actualOutcome;
+  const pHome = ctx.predictedHomeProb ?? legacyHomeProb;
+  const pAway = ctx.predictedAwayProb ?? legacyAwayProb;
+
+  // 1. Outcome error (1X2)
   const targetHome = actualOutcome === '1' ? 1 : 0;
   const targetAway = actualOutcome === '2' ? 1 : 0;
+  const outcomeError = (targetHome - pHome) - (targetAway - pAway);
 
-  const homeError = targetHome - predictedHomeProb;
-  const awayError = targetAway - predictedAwayProb;
-  const netError = homeError - awayError;
+  // 2. Goals error (Over/Under & BTTS)
+  const homeGoals = ctx.homeGoals ?? (actualOutcome === '1' ? 2 : actualOutcome === 'X' ? 1 : 0);
+  const awayGoals = ctx.awayGoals ?? (actualOutcome === '2' ? 2 : actualOutcome === 'X' ? 1 : 0);
+  const totalGoals = homeGoals + awayGoals;
+  const expGoals = (ctx.expectedHomeGoals ?? 1.4) + (ctx.expectedAwayGoals ?? 1.1);
+  const goalsError = Math.max(-1.0, Math.min(1.0, (totalGoals - expGoals) / 2.0));
+
+  // 3. Corners error
+  const actualCorners = ctx.actualCorners ?? (totalGoals * 2 + 5);
+  const expCorners = ctx.expectedCorners ?? 9.5;
+  const cornersError = Math.max(-1.0, Math.min(1.0, (actualCorners - expCorners) / 4.0));
+
+  // 4. Cards error
+  const actualCards = ctx.actualCards ?? (Math.abs(homeGoals - awayGoals) === 1 ? 5 : 3);
+  const expCards = ctx.expectedCards ?? 4.0;
+  const cardsError = Math.max(-1.0, Math.min(1.0, (actualCards - expCards) / 2.5));
+
+  // Soft gradient clipping (Huber-style) prevents erratic reactions to freak upsets
+  const maxGradientStep = 0.60;
+  const clippedOutcomeError = Math.max(-maxGradientStep, Math.min(maxGradientStep, outcomeError));
+
+  // Adaptive decay factor based on iterations to ensure convergence without variance explosion
+  const iterations = currentWeights.calibrationIterations || 50;
+  const adaptiveLR = learningRate * (50 / (50 + Math.min(iterations, 300) * 0.04));
 
   const keys: Array<keyof ModelWeights> = [
     'xGAttack',
@@ -265,44 +360,59 @@ export function calibrateWeights(
     'volatilityIndex',
   ];
 
-  const factorMap: Record<string, number> = {
-    xGAttack: factors.xGAttackFactor,
-    xGDefense: factors.xGDefenseFactor,
-    homeAdvantage: factors.homeAdvantageFactor,
-    homeAwayRecord: factors.homeAwayRecordFactor,
-    h2hHistory: factors.h2hHistoryFactor,
-    possessionEfficiency: factors.possessionShotEfficiency,
-    restFatigue: factors.restAndFatigueFactor,
-    keyAbsence: factors.keyAbsencePenalty,
-    defensiveSolidity: factors.defensiveSolidity,
-    momentum: factors.recentMomentumFactor,
-    eloDelta: factors.marketEloDelta,
-    competitiveContext: factors.competitiveContext,
-    shotConversion: factors.shotConversionFactor,
-    cleanSheetStreak: factors.cleanSheetStreakFactor,
-    travelFatigue: factors.travelFatigueFactor,
-    volatilityIndex: factors.volatilityIndexFactor,
-  };
-
-  // Soft gradient clipping (Huber-style) prevents erratic reactions to freak upsets or red cards
-  const maxGradientStep = 0.60;
-  const clippedError = Math.max(-maxGradientStep, Math.min(maxGradientStep, netError));
-
-  // Adaptive decay factor based on iterations to ensure convergence without variance explosion
-  const iterations = currentWeights.calibrationIterations || 50;
-  const adaptiveLR = learningRate * (50 / (50 + Math.min(iterations, 300) * 0.04));
-
   const rawUpdated: Record<string, number> = {};
   const deltas: Record<string, { from: number; to: number }> = {};
 
   keys.forEach((k) => {
     const prev = typeof currentWeights[k] === 'number' ? (currentWeights[k] as number) : 0.05;
-    const factorVal = factorMap[k] || 0;
-    
+    let factorDelta = 0;
+
+    // Multi-Market gradient assignment:
+    switch (k) {
+      // Markets 1X2 & Matchup
+      case 'homeAdvantage':
+      case 'homeAwayRecord':
+      case 'h2hHistory':
+      case 'momentum':
+      case 'eloDelta':
+        factorDelta = adaptiveLR * clippedOutcomeError * (factors[k === 'homeAdvantage' ? 'homeAdvantageFactor' : k === 'homeAwayRecord' ? 'homeAwayRecordFactor' : k === 'h2hHistory' ? 'h2hHistoryFactor' : k === 'momentum' ? 'recentMomentumFactor' : 'marketEloDelta'] || 0.1);
+        break;
+
+      // Markets Goles (Over/Under & BTTS)
+      case 'xGAttack':
+      case 'shotConversion':
+        factorDelta = adaptiveLR * goalsError * 0.6;
+        break;
+      case 'xGDefense':
+      case 'defensiveSolidity':
+      case 'cleanSheetStreak':
+        factorDelta = -adaptiveLR * goalsError * 0.6;
+        break;
+
+      // Markets Córners & Ritmo de posesión
+      case 'possessionEfficiency':
+        factorDelta = adaptiveLR * cornersError * 0.5 + adaptiveLR * clippedOutcomeError * 0.2;
+        break;
+      case 'volatilityIndex':
+        factorDelta = adaptiveLR * (goalsError * 0.4 + cornersError * 0.3);
+        break;
+
+      // Markets Tarjetas & Disciplina/Tensión
+      case 'competitiveContext':
+        factorDelta = adaptiveLR * cardsError * 0.6;
+        break;
+      case 'keyAbsence':
+        factorDelta = adaptiveLR * (cardsError * 0.3 - goalsError * 0.2);
+        break;
+
+      default:
+        factorDelta = adaptiveLR * clippedOutcomeError * 0.1;
+        break;
+    }
+
     // Strict clamp: maximum adjustment per match is bounded to ±0.005 (±0.5%)
-    const rawDelta = adaptiveLR * clippedError * factorVal;
-    const clampedDelta = Math.max(-0.005, Math.min(0.005, rawDelta));
-    
+    const clampedDelta = Math.max(-0.005, Math.min(0.005, factorDelta));
+
     // Safety bounds: factors stay within [1%, 40%]
     const next = Math.max(0.01, Math.min(0.40, prev + clampedDelta));
     rawUpdated[k] = next;

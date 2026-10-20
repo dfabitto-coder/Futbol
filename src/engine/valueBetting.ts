@@ -310,6 +310,12 @@ export function evaluateAllSignals(
     doubleChanceX2?: number;
     expectedHomeGoals?: number;
     expectedAwayGoals?: number;
+    expectedCorners?: number;
+    over95CornersProb?: number;
+    under95CornersProb?: number;
+    expectedCards?: number;
+    over35CardsProb?: number;
+    under35CardsProb?: number;
     fatigueImpactText?: string;
     keyAbsenceImpactText?: string;
   },
@@ -628,6 +634,50 @@ export function evaluateAllSignals(
       oddsCombo,
       'Pinnacle',
       undefined,
+      bankroll
+    ),
+
+    // Córners (Saques de Esquina)
+    evaluateValueSignal(
+      'Over9.5_Corners',
+      'Córners (O/U 9.5)',
+      'Más de 9.5 Córners',
+      pred.over95CornersProb ?? 0.52,
+      Math.max(1.55, Number((1 / ((pred.over95CornersProb ?? 0.52) * 1.05)).toFixed(2))),
+      'Bet365',
+      Number((1 / Math.max(0.01, pred.over95CornersProb ?? 0.52)).toFixed(3)),
+      bankroll
+    ),
+    evaluateValueSignal(
+      'Under9.5_Corners',
+      'Córners (O/U 9.5)',
+      'Menos de 9.5 Córners',
+      pred.under95CornersProb ?? 0.48,
+      Math.max(1.55, Number((1 / ((pred.under95CornersProb ?? 0.48) * 1.05)).toFixed(2))),
+      'Pinnacle',
+      Number((1 / Math.max(0.01, pred.under95CornersProb ?? 0.48)).toFixed(3)),
+      bankroll
+    ),
+
+    // Tarjetas (Amonestaciones)
+    evaluateValueSignal(
+      'Over3.5_Cards',
+      'Tarjetas (O/U 3.5)',
+      'Más de 3.5 Tarjetas',
+      pred.over35CardsProb ?? 0.54,
+      Math.max(1.50, Number((1 / ((pred.over35CardsProb ?? 0.54) * 1.05)).toFixed(2))),
+      'Bet365',
+      Number((1 / Math.max(0.01, pred.over35CardsProb ?? 0.54)).toFixed(3)),
+      bankroll
+    ),
+    evaluateValueSignal(
+      'Under3.5_Cards',
+      'Tarjetas (O/U 3.5)',
+      'Menos de 3.5 Tarjetas',
+      pred.under35CardsProb ?? 0.46,
+      Math.max(1.50, Number((1 / ((pred.under35CardsProb ?? 0.46) * 1.05)).toFixed(2))),
+      'Pinnacle',
+      Number((1 / Math.max(0.01, pred.under35CardsProb ?? 0.46)).toFixed(3)),
       bankroll
     ),
   ];

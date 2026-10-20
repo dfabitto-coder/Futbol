@@ -82,6 +82,49 @@ const DEFAULT_PROFILES: SearchProfile[] = [
       'Combo',
     ],
     top5Count: 5,
+    filterObjective: 'VALUE',
+    minProbability: 50,
+    weights: DEFAULT_MODEL_WEIGHTS,
+    createdAt: '2026-10-19T00:00:00Z',
+    updatedAt: '2026-10-19T00:00:00Z',
+  },
+  {
+    id: 'profile_high_prob',
+    name: '🎯 Mayor Probabilidad de Acierto (Winrate > 60%)',
+    isDefault: false,
+    filterObjective: 'PROBABILITY',
+    minEdge: 1.0,
+    minProbability: 60,
+    minConfidence: 65,
+    minOdds: 1.20,
+    maxOdds: 2.80,
+    selectedLeagues: [
+      'eng.1',
+      'esp.1',
+      'uefa.champions',
+      'ita.1',
+      'ger.1',
+      'fra.1',
+      'uefa.europa',
+      'eng.2',
+      'ned.1',
+      'por.1',
+      'bra.1',
+      'arg.1',
+      'mex.1',
+      'usa.1',
+      'uefa.conference',
+      'copa.libertadores',
+    ],
+    selectedMarkets: [
+      '1X2',
+      'DoubleChance',
+      'OverUnder15',
+      'OverUnder25',
+      'BTTS',
+      'DNB',
+    ],
+    top5Count: 5,
     weights: DEFAULT_MODEL_WEIGHTS,
     createdAt: '2026-10-19T00:00:00Z',
     updatedAt: '2026-10-19T00:00:00Z',
@@ -90,6 +133,8 @@ const DEFAULT_PROFILES: SearchProfile[] = [
     id: 'profile_high_value',
     name: 'Alto Valor Sharp (Edge >= 6%)',
     isDefault: false,
+    filterObjective: 'VALUE',
+    minProbability: 40,
     minEdge: 6.0,
     minConfidence: 65,
     minOdds: 1.5,
@@ -105,6 +150,8 @@ const DEFAULT_PROFILES: SearchProfile[] = [
     id: 'profile_goals',
     name: 'Especialista en Goles & BTTS',
     isDefault: false,
+    filterObjective: 'VALUE',
+    minProbability: 50,
     minEdge: 3.0,
     minConfidence: 60,
     minOdds: 1.35,
@@ -544,6 +591,13 @@ export function App() {
             activeProfile={activeProfile}
             isLoading={isLoading}
             onOpenMonteCarlo={() => setIsMonteCarloOpen(true)}
+            onUpdateProfileObjective={(objective) => {
+              handleSaveProfile({
+                ...activeProfile,
+                filterObjective: objective,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
           />
         )}
 
@@ -554,6 +608,14 @@ export function App() {
             selectedLeague={selectedLeague}
             onSelectLeague={setSelectedLeague}
             isLoading={isLoading}
+            activeProfile={activeProfile}
+            onUpdateProfileObjective={(objective) => {
+              handleSaveProfile({
+                ...activeProfile,
+                filterObjective: objective,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
           />
         )}
 

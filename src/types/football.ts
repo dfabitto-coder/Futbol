@@ -357,11 +357,15 @@ export type SupportedMarketKey =
   | 'CleanSheet'
   | 'Combo';
 
+export type FilterObjective = 'VALUE' | 'PROBABILITY';
+
 export interface SearchProfile {
   id: string;
   name: string;
   isDefault: boolean;
+  filterObjective?: FilterObjective; // 'VALUE' (Puro Valor / Edge) | 'PROBABILITY' (Mayor Probabilidad de Acertar)
   minEdge: number;
+  minProbability?: number; // Probabilidad mínima de acierto (ej: 55%, 60%)
   minConfidence: number;
   minOdds: number;
   maxOdds: number;

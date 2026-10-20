@@ -14,10 +14,11 @@ import {
   Flame,
   ShieldCheck,
   Sparkles,
+  Target,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
-import { BankrollSettings, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
+import { BankrollSettings, FilterObjective, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 
 interface Top5TabProps {
   matches: Match[];
@@ -25,6 +26,7 @@ interface Top5TabProps {
   activeProfile: SearchProfile;
   isLoading: boolean;
   onOpenMonteCarlo?: () => void;
+  onUpdateProfileObjective?: (objective: FilterObjective) => void;
 }
 
 export const Top5Tab: React.FC<Top5TabProps> = ({
@@ -33,11 +35,19 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
   activeProfile,
   isLoading,
   onOpenMonteCarlo,
+  onUpdateProfileObjective,
 }) => {
   const [selectedMarketCategory, setSelectedMarketCategory] = useState<string>('all');
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
+  const currentObjective: FilterObjective = activeProfile.filterObjective || 'VALUE';
   const topCount = activeProfile.top5Count || 5;
+
+  const handleToggleObjective = (obj: FilterObjective) => {
+    if (onUpdateProfileObjective) {
+      onUpdateProfileObjective(obj);
+    }
+  };
 
   // Only the 4 core markets requested: 1X2, Over/Under 2.5, Ambos Marcan (BTTS), Doble Oportunidad
   const isCoreMarket = (pick: string): boolean => {
@@ -49,8 +59,12 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     );
   };
 
+  const minProbThreshold = (activeProfile.minProbability || 55) / 100;
+
   // Flatten signals restricted strictly to the 4 core markets
   const allCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
+  const fallbackCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
+
   matches.forEach((m) => {
     (m.prediction.allSignals || []).forEach((sig) => {
       if (!isCoreMarket(sig.pick)) return;
@@ -63,36 +77,90 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
         if (selectedMarketCategory === 'DC' && !['1X', 'X2', '12'].includes(sig.pick)) return;
       }
 
-      if (sig.edgePct >= activeProfile.minEdge) {
-        allCandidates.push({ match: m, signal: sig });
+      fallbackCandidates.push({ match: m, signal: sig });
+
+      if (currentObjective === 'PROBABILITY') {
+        // En modo Mayor Probabilidad: exige el umbral de probabilidad
+        if (sig.modelProb >= minProbThreshold) {
+          allCandidates.push({ match: m, signal: sig });
+        }
+      } else {
+        // En modo Puro Valor: exige el umbral de ventaja (edge %)
+        if (sig.edgePct >= activeProfile.minEdge) {
+          allCandidates.push({ match: m, signal: sig });
+        }
       }
     });
   });
 
-  // Sort by double signal then edgePct descending
-  allCandidates.sort((a, b) => {
-    if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
-    if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
-    return b.signal.edgePct - a.signal.edgePct;
+  // Choose list: if allCandidates is empty in probability mode, fallback to top probability candidates
+  const listToUse = allCandidates.length > 0 ? allCandidates : fallbackCandidates;
+
+  // Sort candidates based on currentObjective
+  listToUse.sort((a, b) => {
+    if (currentObjective === 'PROBABILITY') {
+      // Prioritize highest model probability
+      if (b.signal.modelProb !== a.signal.modelProb) {
+        return b.signal.modelProb - a.signal.modelProb;
+      }
+      return b.signal.edgePct - a.signal.edgePct;
+    } else {
+      // Mode VALUE: Sort by double signal then edgePct descending
+      if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
+      if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
+      return b.signal.edgePct - a.signal.edgePct;
+    }
   });
 
-  const topPicks = allCandidates.slice(0, topCount);
+  const topPicks = listToUse.slice(0, topCount);
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
       {/* Streamlined Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800">
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
             <Award className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span>Pronósticos con Valor</span>
-            <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/20 font-medium">
-              4 Mercados Clave (+{activeProfile.minEdge}% min)
-            </span>
+            <span>{currentObjective === 'PROBABILITY' ? 'Pronósticos por Mayor Probabilidad' : 'Pronósticos con Puro Valor'}</span>
           </h2>
+          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-500/20 font-medium">
+            {currentObjective === 'PROBABILITY' 
+              ? `Mayor Probabilidad (≥${(minProbThreshold * 100).toFixed(0)}%)` 
+              : `4 Mercados Clave (+${activeProfile.minEdge}% min edge)`}
+          </span>
         </div>
 
-        {/* 4 Core Market Filters & Monte Carlo Button */}
+        {/* Objective Switcher */}
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+          <button
+            type="button"
+            onClick={() => handleToggleObjective('VALUE')}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+              currentObjective === 'VALUE'
+                ? 'bg-emerald-600 text-white font-semibold shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <span>💎</span>
+            <span>Por Valor</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleToggleObjective('PROBABILITY')}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+              currentObjective === 'PROBABILITY'
+                ? 'bg-emerald-600 text-white font-semibold shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <span>🎯</span>
+            <span>Mayor Probabilidad</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 4 Core Market Filters & Monte Carlo Button */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {[
             { id: 'all', label: 'Todos (4 Mercados)' },
@@ -113,18 +181,18 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
               {cat.label}
             </button>
           ))}
-
-          {onOpenMonteCarlo && (
-            <button
-              onClick={onOpenMonteCarlo}
-              className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs ml-1"
-              title="Abrir Simulador Monte Carlo & Riesgo de Ruina"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Simulador Monte Carlo</span>
-            </button>
-          )}
         </div>
+
+        {onOpenMonteCarlo && (
+          <button
+            onClick={onOpenMonteCarlo}
+            className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+            title="Abrir Simulador Monte Carlo & Riesgo de Ruina"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Simulador Monte Carlo</span>
+          </button>
+        )}
       </div>
 
       {/* Grid of Picks */}
@@ -134,7 +202,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
         </div>
       ) : topPicks.length === 0 ? (
         <div className="p-8 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-slate-500 dark:text-slate-400">
-          No hay pronósticos que alcancen el umbral de valor (+{activeProfile.minEdge}%) en los 4 mercados seleccionados.
+          No hay pronósticos que alcancen los filtros seleccionados en los 4 mercados clave.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -214,7 +282,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                   </div>
                 )}
 
-                {/* Pick & Edge Row */}
+                {/* Pick & Metrics Row */}
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-medium">{sig.marketName}</div>
@@ -226,10 +294,18 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                       <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota</div>
                       <div className="text-sm font-bold text-slate-900 dark:text-slate-100">@{sig.bestOdds.toFixed(2)}</div>
                     </div>
+
                     <div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">Ventaja</div>
-                      <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">+{sig.edgePct.toFixed(1)}%</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {currentObjective === 'PROBABILITY' ? 'Probabilidad' : 'Ventaja'}
+                      </div>
+                      <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                        {currentObjective === 'PROBABILITY'
+                          ? `${(sig.modelProb * 100).toFixed(0)}%`
+                          : `+${sig.edgePct.toFixed(1)}%`}
+                      </div>
                     </div>
+
                     <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
                       <div className="text-[10px] text-slate-500 dark:text-slate-400">Sugerido</div>
                       <div className="text-sm font-bold text-slate-900 dark:text-slate-200">
@@ -239,58 +315,61 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                   </div>
                 </div>
 
-                {/* Bottom Bar: Bookmaker and Details toggle */}
-                <div className="pt-0.5 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Casa: <strong className="text-slate-700 dark:text-slate-300 font-medium">{sig.bookmaker}</strong>
-                  </span>
-
-                  <button
-                    onClick={() => setExpandedIndex(isExpanded ? null : idx)}
-                    className="flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition cursor-pointer font-medium"
-                  >
-                    <span>{isExpanded ? 'Menos' : 'Detalles & xG'}</span>
-                    {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  </button>
+                {/* xG Projections & Calibrated Context */}
+                <div className="flex items-center justify-between text-[11px] px-1 text-slate-500 dark:text-slate-400 font-mono">
+                  <div>
+                    xG Calibrado: <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedHome?.toFixed(2) || match.prediction.expectedHomeGoals.toFixed(2)}</span> vs{' '}
+                    <span className="font-bold text-slate-700 dark:text-slate-300">{sig.xGExpectedAway?.toFixed(2) || match.prediction.expectedAwayGoals.toFixed(2)}</span>
+                  </div>
+                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-sans">
+                    {sig.fatigueImpactText || 'Condición física óptima'}
+                  </div>
                 </div>
 
-                {/* Details */}
+                {/* Collapsible Quantitative Breakdown */}
+                <button
+                  onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                  className="w-full pt-1.5 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+                >
+                  <span>Análisis Cuantitativo & Kelly Fraccional</span>
+                  {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+
                 {isExpanded && (
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 animate-in fade-in">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-sans">Prob. Estimada</span>
-                        <span className="font-bold text-slate-900 dark:text-slate-100">{(sig.modelProb * 100).toFixed(1)}%</span>
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs font-mono animate-in fade-in">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center p-2 rounded-lg bg-slate-50 dark:bg-slate-950">
+                      <div>
+                        <div className="text-[10px] text-slate-400 font-sans">Prob. Modelo</div>
+                        <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                          {(sig.modelProb * 100).toFixed(1)}%
+                        </div>
                       </div>
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-sans">Valor Esperado</span>
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">+{(sig.expectedValue * 100).toFixed(1)}%</span>
+                      <div>
+                        <div className="text-[10px] text-slate-400 font-sans">Prob. Implícita</div>
+                        <div className="font-bold text-slate-600 dark:text-slate-400">
+                          {(sig.impliedProb * 100).toFixed(1)}%
+                        </div>
                       </div>
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-sans">Goles xG Proy.</span>
-                        <span className="font-bold text-slate-900 dark:text-slate-100">
-                          {match.prediction.expectedHomeGoals.toFixed(2)} - {match.prediction.expectedAwayGoals.toFixed(2)}
-                        </span>
+                      <div>
+                        <div className="text-[10px] text-slate-400 font-sans">Ventaja Neta</div>
+                        <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                          +{sig.edgePct.toFixed(1)}%
+                        </div>
                       </div>
-                      <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/60">
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-sans">Línea Apertura</span>
-                        <span className="font-bold text-slate-900 dark:text-slate-100">
-                          @{sig.openingOdds?.toFixed(2) || sig.bestOdds.toFixed(2)} ➔ @{sig.bestOdds.toFixed(2)}
-                        </span>
+                      <div>
+                        <div className="text-[10px] text-slate-400 font-sans">Kelly Fraccional</div>
+                        <div className="font-bold text-slate-800 dark:text-slate-200">
+                          {(sig.kellyFraction * 100).toFixed(2)}%
+                        </div>
                       </div>
                     </div>
 
-                    {/* Fatigue & Absence Context (Idea 2) */}
-                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600 dark:text-slate-400">
-                      <div>
-                        <span className="font-semibold text-slate-700 dark:text-slate-300">Descanso / Fatiga: </span>
-                        <span>{sig.fatigueImpactText || 'Descanso normal de calendario'}</span>
+                    {sig.beatsPinnacle && (
+                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 font-sans font-medium">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span>Bate la cuota justa sin margen de Pinnacle.</span>
                       </div>
-                      <div>
-                        <span className="font-semibold text-slate-700 dark:text-slate-300">Bajas Sensibles: </span>
-                        <span>{sig.keyAbsenceImpactText || 'Sin ausencias clave'}</span>
-                      </div>
-                    </div>
+                    )}
                   </div>
                 )}
               </div>

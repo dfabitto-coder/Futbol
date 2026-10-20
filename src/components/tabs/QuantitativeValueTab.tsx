@@ -42,7 +42,9 @@ export const QuantitativeValueTab: React.FC<QuantitativeValueTabProps> = ({
   const [marketFilter, setMarketFilter] = useState<'ALL' | '1X2' | 'OU' | 'OTHER'>('ALL');
   const [minOddsFilter, setMinOddsFilter] = useState<number>(activeProfile.minOdds || 1.2);
   const [maxOddsFilter, setMaxOddsFilter] = useState<number>(activeProfile.maxOdds || 10.0);
-  const [sortBy, setSortBy] = useState<'edge' | 'prob' | 'ev' | 'odds'>('edge');
+  const [sortBy, setSortBy] = useState<'edge' | 'prob' | 'ev' | 'odds'>(
+    activeProfile.filterObjective === 'PROBABILITY' ? 'prob' : 'edge'
+  );
   const [sortAsc, setSortAsc] = useState<boolean>(false);
 
   // Extract all signals from matches

@@ -10,8 +10,10 @@ import {
   ChevronUp,
   Clock,
   Search,
+  Sparkles,
+  Target,
 } from 'lucide-react';
-import { LeagueId, Match } from '../../types/football';
+import { FilterObjective, LeagueId, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { LEAGUES_DATA } from '../LeagueFilter';
 
 interface MatchesTabProps {
@@ -19,6 +21,8 @@ interface MatchesTabProps {
   selectedLeague: LeagueId | 'all';
   onSelectLeague: (league: LeagueId | 'all') => void;
   isLoading: boolean;
+  activeProfile?: SearchProfile;
+  onUpdateProfileObjective?: (objective: FilterObjective) => void;
 }
 
 export const MatchesTab: React.FC<MatchesTabProps> = ({
@@ -26,10 +30,33 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   selectedLeague,
   onSelectLeague,
   isLoading,
+  activeProfile,
+  onUpdateProfileObjective,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'SCHEDULED' | 'FINISHED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
+
+  // Active filter objective: 'VALUE' vs 'PROBABILITY'
+  const filterObjective: FilterObjective = activeProfile?.filterObjective || 'VALUE';
+
+  const handleToggleObjective = (objective: FilterObjective) => {
+    if (onUpdateProfileObjective) {
+      onUpdateProfileObjective(objective);
+    }
+  };
+
+  // Helper to get match's highest probability signal
+  const getMatchHighestProbSignal = (m: Match): ValueEdgeSignal | undefined => {
+    const signals = m.prediction.allSignals || [];
+    if (signals.length === 0) return m.prediction.bestSignal;
+    return [...signals].sort((a, b) => b.modelProb - a.modelProb)[0];
+  };
+
+  // Helper to get match's best value edge signal
+  const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
+    return m.prediction.bestSignal;
+  };
 
   // Filter matches
   const filtered = matches.filter((m) => {
@@ -46,6 +73,21 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
       );
     }
     return true;
+  });
+
+  // Sort matches based on selected objective:
+  // VALUE -> Highest Edge % first
+  // PROBABILITY -> Highest Model Win Probability % first
+  filtered.sort((a, b) => {
+    if (filterObjective === 'PROBABILITY') {
+      const probA = getMatchHighestProbSignal(a)?.modelProb || Math.max(a.prediction.homeProb, a.prediction.awayProb);
+      const probB = getMatchHighestProbSignal(b)?.modelProb || Math.max(b.prediction.homeProb, b.prediction.awayProb);
+      return probB - probA;
+    } else {
+      const edgeA = getMatchBestValueSignal(a)?.edgePct || 0;
+      const edgeB = getMatchBestValueSignal(b)?.edgePct || 0;
+      return edgeB - edgeA;
+    }
   });
 
   const countLive = matches.filter((m) => m.status === 'live').length;
@@ -75,26 +117,58 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
           </div>
         </div>
 
-        {/* Status Filter */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {[
-            { id: 'ALL', label: 'Todos' },
-            { id: 'LIVE', label: countLive > 0 ? `En Directo (${countLive})` : 'En Directo' },
-            { id: 'SCHEDULED', label: 'Próximos' },
-            { id: 'FINISHED', label: 'Finalizados' },
-          ].map((st) => (
+        {/* Objective & Status Filter Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Criterio: Valor vs Mayor Probabilidad */}
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+            <span className="text-[10px] text-slate-400 font-medium px-1.5 hidden sm:inline">Criterio:</span>
             <button
-              key={st.id}
-              onClick={() => setStatusFilter(st.id as any)}
-              className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                statusFilter === st.id
-                  ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs'
-                  : 'bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              type="button"
+              onClick={() => handleToggleObjective('VALUE')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                filterObjective === 'VALUE'
+                  ? 'bg-emerald-600 text-white font-semibold shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {st.label}
+              <span>💎</span>
+              <span>Por Valor (EV+)</span>
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => handleToggleObjective('PROBABILITY')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
+                filterObjective === 'PROBABILITY'
+                  ? 'bg-emerald-600 text-white font-semibold shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>🎯</span>
+              <span>Mayor Probabilidad</span>
+            </button>
+          </div>
+
+          {/* Status Filter */}
+          <div className="flex flex-wrap items-center gap-1 text-xs">
+            {[
+              { id: 'ALL', label: 'Todos' },
+              { id: 'LIVE', label: countLive > 0 ? `En Directo (${countLive})` : 'En Directo' },
+              { id: 'SCHEDULED', label: 'Próximos' },
+              { id: 'FINISHED', label: 'Finalizados' },
+            ].map((st) => (
+              <button
+                key={st.id}
+                onClick={() => setStatusFilter(st.id as any)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  statusFilter === st.id
+                    ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* League Selector */}
@@ -133,8 +207,19 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 
             const signals = m.prediction.allSignals || [];
-            const sortedSignals = [...signals].sort((a, b) => b.edgePct - a.edgePct);
-            const bestSignal = m.prediction.bestSignal;
+            
+            // In PROBABILITY mode, sort markets by highest model probability
+            // In VALUE mode, sort markets by highest edgePct
+            const sortedSignals = [...signals].sort((a, b) => {
+              if (filterObjective === 'PROBABILITY') {
+                return b.modelProb - a.modelProb;
+              }
+              return b.edgePct - a.edgePct;
+            });
+
+            const topSignal = filterObjective === 'PROBABILITY' 
+              ? getMatchHighestProbSignal(m) 
+              : getMatchBestValueSignal(m);
 
             return (
               <div
@@ -197,17 +282,28 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                   </div>
                 </div>
 
-                {/* Best Pick summary & toggle */}
+                {/* Best Pick summary & toggle based on objective */}
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-xs">
-                  {bestSignal && bestSignal.edgePct > 0 ? (
+                  {topSignal ? (
                     <div className="flex items-center gap-2 min-w-0 font-mono">
-                      <span className="text-slate-400 text-[11px] font-sans hidden sm:inline">Mejor opción:</span>
-                      <strong className="text-slate-900 dark:text-white truncate font-sans font-bold">{bestSignal.selectionName}</strong>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">@{bestSignal.bestOdds.toFixed(2)}</span>
-                      <span className="text-emerald-600 dark:text-emerald-400/90 font-bold text-[11px]">+{bestSignal.edgePct.toFixed(1)}%</span>
+                      <span className="text-slate-400 text-[11px] font-sans hidden sm:inline">
+                        {filterObjective === 'PROBABILITY' ? '🎯 Mayor Probabilidad:' : '💎 Mejor Valor:'}
+                      </span>
+                      <strong className="text-slate-900 dark:text-white truncate font-sans font-bold">{topSignal.selectionName}</strong>
+                      <span className="text-slate-600 dark:text-slate-300 font-bold">@{topSignal.bestOdds.toFixed(2)}</span>
+                      
+                      {filterObjective === 'PROBABILITY' ? (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
+                          {(topSignal.modelProb * 100).toFixed(0)}% prob
+                        </span>
+                      ) : (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
+                          +{topSignal.edgePct.toFixed(1)}% edge
+                        </span>
+                      )}
                     </div>
                   ) : (
-                    <span className="text-slate-400 text-xs">Sin ventaja detectada</span>
+                    <span className="text-slate-400 text-xs">Sin pronóstico destacado</span>
                   )}
 
                   <button
@@ -223,28 +319,40 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                 {isExpanded && (
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5 animate-in fade-in">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                      {sortedSignals.slice(0, 8).map((sig, sIdx) => (
-                        <div
-                          key={`${sig.pick}_${sIdx}`}
-                          className={`p-2 rounded-lg flex items-center justify-between text-xs ${
-                            sig.edgePct >= 4.0
-                              ? 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-500/30'
-                              : 'bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/60'
-                          }`}
-                        >
-                          <div className="min-w-0 pr-2">
-                            <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{sig.selectionName}</div>
-                            <div className="text-[10px] text-slate-500">{sig.marketName}</div>
-                          </div>
+                      {sortedSignals.slice(0, 8).map((sig, sIdx) => {
+                        const isPrimaryProb = filterObjective === 'PROBABILITY' && sig.modelProb >= 0.60;
+                        const isPrimaryValue = filterObjective === 'VALUE' && sig.edgePct >= 4.0;
+                        
+                        return (
+                          <div
+                            key={`${sig.pick}_${sIdx}`}
+                            className={`p-2 rounded-lg flex items-center justify-between text-xs ${
+                              isPrimaryProb || isPrimaryValue
+                                ? 'bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-500/30'
+                                : 'bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800/60'
+                            }`}
+                          >
+                            <div className="min-w-0 pr-2">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{sig.selectionName}</div>
+                              <div className="text-[10px] text-slate-500">{sig.marketName}</div>
+                            </div>
 
-                          <div className="flex items-center gap-2.5 font-mono text-right shrink-0">
-                            <span className="text-slate-700 dark:text-slate-300 font-bold">@{sig.bestOdds.toFixed(2)}</span>
-                            <span className={sig.edgePct > 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-slate-400'}>
-                              {sig.edgePct > 0 ? `+${sig.edgePct.toFixed(1)}%` : `${sig.edgePct.toFixed(1)}%`}
-                            </span>
+                            <div className="flex items-center gap-2.5 font-mono text-right shrink-0">
+                              <span className="text-slate-700 dark:text-slate-300 font-bold">@{sig.bestOdds.toFixed(2)}</span>
+                              
+                              {filterObjective === 'PROBABILITY' ? (
+                                <span className={`font-bold ${sig.modelProb >= 0.60 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
+                                  {(sig.modelProb * 100).toFixed(0)}%
+                                </span>
+                              ) : (
+                                <span className={sig.edgePct > 0 ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-slate-400'}>
+                                  {sig.edgePct > 0 ? `+${sig.edgePct.toFixed(1)}%` : `${sig.edgePct.toFixed(1)}%`}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

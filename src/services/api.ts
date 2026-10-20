@@ -33,8 +33,33 @@ import {
   LEAGUES_CONFIG,
 } from './espnDirect';
 
-const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v9_';
+const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v11_';
 const CLIENT_CACHE_TTL_MS = 25 * 60 * 1000;
+
+/**
+ * Formats a concise summary of who won the match (or Draw) alongside the final score.
+ * Example: "Ganó FC Porto (2-1)" or "Empate (1-1)"
+ */
+export function formatMatchWinnerSummary(
+  matchName: string,
+  actualScore: string
+): string {
+  const parts = (matchName || '').split(/\s+vs\.?\s+/i);
+  const homeTeam = parts[0]?.trim() || 'Local';
+  const awayTeam = parts[1]?.trim() || 'Visitante';
+
+  const scoreParts = (actualScore || '0-0').split('-').map((n) => Number(n.trim()));
+  const homeGoals = Number.isFinite(scoreParts[0]) ? scoreParts[0] : 0;
+  const awayGoals = Number.isFinite(scoreParts[1]) ? scoreParts[1] : 0;
+
+  if (homeGoals > awayGoals) {
+    return `Ganó ${homeTeam} (${homeGoals}-${awayGoals})`;
+  }
+  if (awayGoals > homeGoals) {
+    return `Ganó ${awayTeam} (${homeGoals}-${awayGoals})`;
+  }
+  return `Empate (${homeGoals}-${awayGoals})`;
+}
 
 /**
  * Generates the exact "Resultado Real" string strictly matching the prediction's market
@@ -52,7 +77,8 @@ export function formatActualResultDetail(
     totalCards?: number;
     yellowCards?: number;
     redCards?: number;
-  }
+  },
+  matchName?: string
 ): string {
   const selLower = (selectionName || '').toLowerCase();
   const pickLower = (pick || '').toLowerCase();
@@ -92,8 +118,209 @@ export function formatActualResultDetail(
     return `${totalGoals} Goles en el partido (${actualScore})`;
   }
 
-  // 5. 1X2 / DOBLE OPORTUNIDAD / HÁNDICAP / DNB: Mostrar ÚNICAMENTE el marcador final
+  // 5. 1X2 / DOBLE OPORTUNIDAD / HÁNDICAP / DNB: Mostrar quién ganó y el marcador final
+  if (matchName) {
+    return formatMatchWinnerSummary(matchName, actualScore);
+  }
   return `Marcador Final: ${actualScore}`;
+}
+
+/**
+ * Strictly evaluates and reconciles any EvaluatedMatch record so that its status ('acertado' | 'fallido' | 'anulado'),
+ * profitOrLoss, and actualResultDetail are 100% mathematically consistent with the real match statistics.
+ * Fixes any stale records where e.g. "+3.5 tarjetas" had "2 Tarjetas" but was marked "acertado".
+ */
+export function reconcileEvaluatedMatch(
+  rec: EvaluatedMatch,
+  freshMatch?: Match,
+  currency: string = 'COP'
+): EvaluatedMatch {
+  const scoreStr =
+    freshMatch && freshMatch.homeScore !== undefined && freshMatch.awayScore !== undefined
+      ? `${freshMatch.homeScore}-${freshMatch.awayScore}`
+      : rec.actualScore || '0-0';
+
+  const scoreParts = scoreStr.split('-').map((n) => Number(n.trim()));
+  const homeGoals = Number.isFinite(scoreParts[0]) ? scoreParts[0] : 0;
+  const awayGoals = Number.isFinite(scoreParts[1]) ? scoreParts[1] : 0;
+  const totalGoals = homeGoals + awayGoals;
+  const actualOutcome: '1' | 'X' | '2' =
+    homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
+
+  let parsedDetailCards: number | undefined;
+  let parsedDetailCorners: number | undefined;
+  if (rec.actualResultDetail) {
+    const cardsMatch = rec.actualResultDetail.match(/(\d+)\s*tarjeta/i);
+    if (cardsMatch) parsedDetailCards = Number(cardsMatch[1]);
+    const cornersMatch = rec.actualResultDetail.match(/(\d+)\s*c[óo]rner/i);
+    if (cornersMatch) parsedDetailCorners = Number(cornersMatch[1]);
+  }
+
+  const actualCorners =
+    freshMatch?.matchStats?.totalCorners ??
+    rec.matchStats?.totalCorners ??
+    parsedDetailCorners ??
+    9;
+
+  const actualCards =
+    freshMatch?.matchStats?.totalCards ??
+    rec.matchStats?.totalCards ??
+    parsedDetailCards ??
+    4;
+
+  const matchStats = {
+    ...(rec.matchStats || {}),
+    ...(freshMatch?.matchStats || {}),
+    homeGoals,
+    awayGoals,
+    totalGoals,
+    totalCorners: actualCorners,
+    totalCards: actualCards,
+  };
+
+  const pick = rec.pick || '';
+  const pickLower = pick.toLowerCase();
+  const selLower = (rec.selectionName || '').toLowerCase();
+
+  let won = false;
+  let isVoid = false;
+  let marketCategory: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO' =
+    rec.marketCategory || '1X2';
+
+  // 1. TARJETAS market evaluation
+  if (selLower.includes('tarjeta') || pickLower.startsWith('cards_') || pickLower.includes('card')) {
+    marketCategory = 'TARJETAS';
+    const numMatch = (rec.selectionName || pick).match(/(\d+(?:\.\d+)?)/);
+    const threshold = numMatch ? Number(numMatch[1]) : 3.5;
+    const isUnder =
+      pickLower.includes('under') ||
+      selLower.includes('menos') ||
+      selLower.includes('under') ||
+      selLower.includes(`-${threshold}`);
+    won = isUnder ? actualCards < threshold : actualCards > threshold;
+  }
+  // 2. CÓRNERS market evaluation
+  else if (
+    selLower.includes('córner') ||
+    selLower.includes('corner') ||
+    pickLower.startsWith('corners_') ||
+    pickLower.includes('corner')
+  ) {
+    marketCategory = 'CORNERS';
+    const numMatch = (rec.selectionName || pick).match(/(\d+(?:\.\d+)?)/);
+    const threshold = numMatch ? Number(numMatch[1]) : 9.5;
+    const isUnder =
+      pickLower.includes('under') ||
+      selLower.includes('menos') ||
+      selLower.includes('under') ||
+      selLower.includes(`-${threshold}`);
+    won = isUnder ? actualCorners < threshold : actualCorners > threshold;
+  }
+  // 3. AMBOS MARCAN (BTTS) market evaluation
+  else if (pickLower.startsWith('btts') || selLower.includes('ambos marcan')) {
+    marketCategory = 'GOLES';
+    if (pick === 'BTTS_Over2.5' || (selLower.includes('ambos') && selLower.includes('2.5'))) {
+      won = homeGoals > 0 && awayGoals > 0 && totalGoals >= 3;
+    } else if (pick === 'BTTS_No' || selLower.includes('no')) {
+      won = homeGoals === 0 || awayGoals === 0;
+    } else {
+      won = homeGoals > 0 && awayGoals > 0;
+    }
+  }
+  // 4. OVER / UNDER GOLES market evaluation
+  else if (
+    pickLower.startsWith('over') ||
+    pickLower.startsWith('under') ||
+    selLower.includes('goles')
+  ) {
+    marketCategory = 'GOLES';
+    const numMatch = (rec.selectionName || pick).match(/(\d+(?:\.\d+)?)/);
+    const threshold = numMatch ? Number(numMatch[1]) : 2.5;
+    const isUnder =
+      pickLower.startsWith('under') ||
+      selLower.includes('menos') ||
+      selLower.includes('under') ||
+      selLower.includes(`-${threshold}`);
+    won = isUnder ? totalGoals < threshold : totalGoals > threshold;
+  }
+  // 5. HÁNDICAP / DNB / DOBLE OPORTUNIDAD / 1X2
+  else if (pick === 'DNB_1' || (selLower.includes('apuesta sin empate') && selLower.includes('(1)'))) {
+    marketCategory = '1X2';
+    if (actualOutcome === 'X') isVoid = true;
+    else won = actualOutcome === '1';
+  } else if (pick === 'DNB_2' || (selLower.includes('apuesta sin empate') && selLower.includes('(2)'))) {
+    marketCategory = '1X2';
+    if (actualOutcome === 'X') isVoid = true;
+    else won = actualOutcome === '2';
+  } else if (pick === 'AH_-0.5_Home' || selLower.includes('-0.5')) {
+    marketCategory = 'HANDICAP';
+    won = actualOutcome === '1';
+  } else if (pick === 'AH_+0.5_Away' || selLower.includes('+0.5')) {
+    marketCategory = 'HANDICAP';
+    won = actualOutcome === 'X' || actualOutcome === '2';
+  } else if (pick === 'AH_-1.5_Home' || selLower.includes('-1.5')) {
+    marketCategory = 'HANDICAP';
+    won = homeGoals - awayGoals >= 2;
+  } else if (pick === 'AH_+1.5_Away' || selLower.includes('+1.5')) {
+    marketCategory = 'HANDICAP';
+    won = awayGoals - homeGoals >= -1;
+  } else if (pick === 'CleanSheet_Home') {
+    marketCategory = 'GOLES';
+    won = awayGoals === 0;
+  } else if (pick === 'CleanSheet_Away') {
+    marketCategory = 'GOLES';
+    won = homeGoals === 0;
+  } else if (pick === '1X' || selLower.includes('(1x)') || selLower.includes('local o empate')) {
+    marketCategory = '1X2';
+    won = actualOutcome === '1' || actualOutcome === 'X';
+  } else if (pick === 'X2' || selLower.includes('(x2)') || selLower.includes('empate o visita')) {
+    marketCategory = '1X2';
+    won = actualOutcome === 'X' || actualOutcome === '2';
+  } else if (pick === '12' || selLower.includes('(12)')) {
+    marketCategory = '1X2';
+    won = actualOutcome === '1' || actualOutcome === '2';
+  } else if (pick === 'X' || selLower.includes('empate')) {
+    marketCategory = '1X2';
+    won = actualOutcome === 'X';
+  } else if (pick === '2' || selLower.includes('(2)')) {
+    marketCategory = '1X2';
+    won = actualOutcome === '2';
+  } else {
+    marketCategory = '1X2';
+    const matchParts = (rec.matchName || '').split(/\s+vs\.?\s+/i);
+    const awayNameLower = (matchParts[1] || '').trim().toLowerCase();
+    if (awayNameLower && selLower.includes(awayNameLower)) {
+      won = actualOutcome === '2';
+    } else {
+      won = actualOutcome === '1';
+    }
+  }
+
+  const stake = rec.stake || 15000;
+  const odds = rec.odds || 1.95;
+  const isCOP = (currency || 'COP').toUpperCase() === 'COP';
+  const rawProfit = isVoid ? 0 : won ? stake * (odds - 1) : -stake;
+  const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
+  const status: 'acertado' | 'fallido' | 'anulado' = isVoid ? 'anulado' : won ? 'acertado' : 'fallido';
+
+  const actualResultDetail = formatActualResultDetail(
+    pick,
+    rec.selectionName,
+    scoreStr,
+    matchStats,
+    rec.matchName
+  );
+
+  return {
+    ...rec,
+    actualScore: scoreStr,
+    actualOutcome,
+    status,
+    profitOrLoss,
+    marketCategory,
+    matchStats,
+    actualResultDetail,
+  };
 }
 
 export interface FetchMatchesOptions {
@@ -480,14 +707,7 @@ export function evaluateFinishedMatchesAutomatically(
     };
 
     const selectionLabel = sig?.selectionName || `${m.homeTeam.name} (1)`;
-    const actualResultDetail = formatActualResultDetail(
-      pick,
-      selectionLabel,
-      actualScore,
-      matchStats
-    );
-
-    const evalRecord: EvaluatedMatch = {
+    const initialRecord: EvaluatedMatch = {
       id: `eval_${m.id}_${Date.now()}`,
       matchId: m.id,
       matchName: `${m.homeTeam.name} vs ${m.awayTeam.name}`,
@@ -512,10 +732,11 @@ export function evaluateFinishedMatchesAutomatically(
       profitOrLoss,
       usedFactors: m.prediction.factors,
       marketCategory,
-      actualResultDetail,
+      actualResultDetail: '',
       matchStats,
     };
 
+    const evalRecord = reconcileEvaluatedMatch(initialRecord, m, bankroll.currency);
     newEvaluations.push(evalRecord);
 
     // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets:

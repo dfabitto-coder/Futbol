@@ -272,6 +272,18 @@ export function isEspnEventLive(event: any): boolean {
   const shortDetail = String(typeObj.shortDetail || '').toUpperCase().trim();
   const description = String(typeObj.description || '').toUpperCase().trim();
 
+  // Explicitly exclude scheduled ('pre') and finished ('post') events
+  if (
+    state === 'pre' ||
+    state === 'post' ||
+    statusName === 'STATUS_SCHEDULED' ||
+    statusName === 'STATUS_POSTPONED' ||
+    statusName === 'STATUS_CANCELED' ||
+    shortDetail === 'SCHEDULED'
+  ) {
+    return false;
+  }
+
   // ESPN universal live state is "in"
   if (state === 'in' || state === 'live') return true;
 
@@ -301,8 +313,11 @@ export function isEspnEventLive(event: any): boolean {
     return true;
   }
 
-  // Active minute clock e.g. "34'", "45'+2'", "90'+4'" when not completed
-  if (/^\d+(\+\d+)?'$/.test(shortDetail) || /^\d+'(\+\d+')?$/.test(shortDetail)) {
+  // Active minute clock e.g. "34'", "45'+2'", "90'+4'" when not "0'" and not completed
+  if (
+    shortDetail !== "0'" &&
+    (/^[1-9]\d*(\+\d+)?'$/.test(shortDetail) || /^[1-9]\d*'(\+\d+')?$/.test(shortDetail))
+  ) {
     return true;
   }
 
@@ -565,7 +580,11 @@ export function transformDirectEspnEvent(
     date: event.date,
     status,
     statusDisplay: statusDetail || (status === 'live' ? 'EN JUEGO' : 'PROGRAMADO'),
-    clock: statusObj?.displayClock || (isLive ? statusDetail || 'EN VIVO' : undefined),
+    clock: isLive
+      ? statusObj?.displayClock && statusObj.displayClock !== "0'"
+        ? statusObj.displayClock
+        : statusDetail || 'EN VIVO'
+      : undefined,
     homeTeam: homeStats,
     awayTeam: awayStats,
     homeScore: homeComp?.score !== undefined ? Number(homeComp.score) : undefined,
@@ -697,23 +716,26 @@ export async function fetchMatchesDirectlyFromEspn(
         const sbData = await sbRes.json();
         const rawEvents: any[] = [...(sbData.events || [])];
 
-        // If all events in the default scoreboard are already finished, also fetch the next upcoming calendar date so "Próximos" has fixtures for this competition
-        const hasUpcoming = rawEvents.some((ev: any) => !isEspnEventFinished(ev) && !isEspnEventLive(ev));
-        if (!hasUpcoming) {
-          const cal = sbData.leagues?.[0]?.calendar || [];
-          const activeDay = sbData.day?.date || new Date().toISOString().slice(0, 10);
-          const nextCalEntry = cal.find((c: any) => {
-            const rawStr = typeof c === 'string' ? c : (c?.value || c?.startDate || '');
-            return rawStr.slice(0, 10) > activeDay;
-          });
-          if (nextCalEntry) {
-            const nextDateStr = (typeof nextCalEntry === 'string' ? nextCalEntry : (nextCalEntry.value || nextCalEntry.startDate || ''))
-              .slice(0, 10)
-              .replace(/-/g, '');
-            if (nextDateStr.length === 8) {
+        // Ensure every league has upcoming ("Próximos") matches:
+        // ESPN's default /scoreboard only returns a single day (e.g. Tuesday UCL finished matches or Friday's single league game).
+        // Query +1 and +2 days from the scoreboard's active reference date to capture the rest of the matchday's upcoming fixtures.
+        const countUpcoming = (evs: any[]) =>
+          evs.filter((ev: any) => !isEspnEventFinished(ev) && !isEspnEventLive(ev)).length;
+
+        const refDateStr = sbData.events?.[0]?.date || sbData.day?.date;
+        if (refDateStr && countUpcoming(rawEvents) < 4) {
+          const baseDate = new Date(refDateStr);
+          if (!isNaN(baseDate.getTime())) {
+            for (const dayOffset of [1, 2]) {
+              if (countUpcoming(rawEvents) >= 6) break;
+              const nextDt = new Date(baseDate.getTime() + dayOffset * 86400 * 1000);
+              const ymd =
+                nextDt.getUTCFullYear().toString() +
+                String(nextDt.getUTCMonth() + 1).padStart(2, '0') +
+                String(nextDt.getUTCDate()).padStart(2, '0');
               try {
                 const nextRes = await fetch(
-                  `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${nextDateStr}`
+                  `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
                 );
                 if (nextRes.ok) {
                   const nextData = await nextRes.json();
@@ -722,7 +744,7 @@ export async function fetchMatchesDirectlyFromEspn(
                   }
                 }
               } catch {
-                // ignore optional next date fetch error
+                // ignore optional next-day fetch error
               }
             }
           }

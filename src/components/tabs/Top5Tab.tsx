@@ -67,6 +67,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
   const fallbackCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
 
   matches.forEach((m) => {
+    if (m.status === 'finished') return;
     (m.prediction.allSignals || []).forEach((sig) => {
       if (!isCoreMarket(sig.pick)) return;
 

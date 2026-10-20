@@ -24,13 +24,22 @@ import { useCurrency } from '../../context/CurrencyContext';
  * Does NOT override scheduled upcoming matches, ensuring "Próximos" always displays all scheduled fixtures.
  */
 export function isMatchCurrentlyLive(m: Match): boolean {
-  if (m.status === 'finished' || m.status === 'postponed' || m.status === 'cancelled') {
+  if (
+    m.status === 'scheduled' ||
+    m.status === 'finished' ||
+    m.status === 'postponed' ||
+    m.status === 'cancelled'
+  ) {
     return false;
   }
   if (m.status === 'live') return true;
 
   const disp = (m.statusDisplay || '').toUpperCase().trim();
   const clk = (m.clock || '').toUpperCase().trim();
+  if (disp === 'SCHEDULED' || disp === 'PROGRAMADO' || clk === "0'" || disp === "0'") {
+    return false;
+  }
+
   const liveTokens = [
     'IN',
     'LIVE',
@@ -46,7 +55,7 @@ export function isMatchCurrentlyLive(m: Match): boolean {
     'SECOND HALF',
   ];
   if (liveTokens.includes(disp) || liveTokens.includes(clk)) return true;
-  if (/^\d+(\+\d+)?'$/.test(disp) || /^\d+(\+\d+)?'$/.test(clk)) return true;
+  if (/^[1-9]\d*(\+\d+)?'$/.test(disp) || /^[1-9]\d*(\+\d+)?'$/.test(clk)) return true;
 
   return false;
 }

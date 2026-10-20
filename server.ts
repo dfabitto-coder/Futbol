@@ -343,6 +343,17 @@ function isEspnEventLiveServer(event: any): boolean {
   const shortDetail = String(typeObj.shortDetail || '').toUpperCase().trim();
   const description = String(typeObj.description || '').toUpperCase().trim();
 
+  if (
+    state === 'pre' ||
+    state === 'post' ||
+    statusName === 'STATUS_SCHEDULED' ||
+    statusName === 'STATUS_POSTPONED' ||
+    statusName === 'STATUS_CANCELED' ||
+    shortDetail === 'SCHEDULED'
+  ) {
+    return false;
+  }
+
   if (state === 'in' || state === 'live') return true;
 
   const liveNames = new Set([
@@ -371,7 +382,10 @@ function isEspnEventLiveServer(event: any): boolean {
     return true;
   }
 
-  if (/^\d+(\+\d+)?'$/.test(shortDetail) || /^\d+'(\+\d+')?$/.test(shortDetail)) {
+  if (
+    shortDetail !== "0'" &&
+    (/^[1-9]\d*(\+\d+)?'$/.test(shortDetail) || /^[1-9]\d*'(\+\d+')?$/.test(shortDetail))
+  ) {
     return true;
   }
 
@@ -626,7 +640,11 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     date: event.date,
     status,
     statusDisplay: statusDetail || (status === 'live' ? 'EN JUEGO' : 'PROGRAMADO'),
-    clock: statusObj?.displayClock || (isLive ? statusDetail || 'EN VIVO' : undefined),
+    clock: isLive
+      ? statusObj?.displayClock && statusObj.displayClock !== "0'"
+        ? statusObj.displayClock
+        : statusDetail || 'EN VIVO'
+      : undefined,
     homeTeam: homeStats,
     awayTeam: awayStats,
     homeScore: homeComp?.score !== undefined ? Number(homeComp.score) : undefined,
@@ -813,7 +831,7 @@ app.get('/api/matches', async (req, res) => {
     const forceRefresh = req.query.refresh === 'true';
     const clientOddsKey = (req.headers['x-odds-api-key'] as string) || process.env.ODDS_API_KEY || '';
 
-    const cacheKey = `matches_v9_${leagueFilter}_${clientOddsKey ? 'odds' : 'std'}`;
+    const cacheKey = `matches_v11_${leagueFilter}_${clientOddsKey ? 'odds' : 'std'}`;
     if (!forceRefresh) {
       const cached = getCached<any[]>(cacheKey);
       if (cached) {
@@ -842,6 +860,38 @@ app.get('/api/matches', async (req, res) => {
           const sbData = await sbRes.json();
 
           const rawEvents: any[] = [...(sbData.events || [])];
+
+          // Query +1 and +2 days from the scoreboard's active reference date when upcoming matches are scarce
+          const countUpcoming = (evs: any[]) =>
+            evs.filter((ev: any) => !isEspnEventFinishedServer(ev) && !isEspnEventLiveServer(ev)).length;
+
+          const refDateStr = sbData.events?.[0]?.date || sbData.day?.date;
+          if (refDateStr && countUpcoming(rawEvents) < 4) {
+            const baseDate = new Date(refDateStr);
+            if (!isNaN(baseDate.getTime())) {
+              for (const dayOffset of [1, 2]) {
+                if (countUpcoming(rawEvents) >= 6) break;
+                const nextDt = new Date(baseDate.getTime() + dayOffset * 86400 * 1000);
+                const ymd =
+                  nextDt.getUTCFullYear().toString() +
+                  String(nextDt.getUTCMonth() + 1).padStart(2, '0') +
+                  String(nextDt.getUTCDate()).padStart(2, '0');
+                try {
+                  const nextRes = await fetch(
+                    `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
+                  );
+                  if (nextRes.ok) {
+                    const nextData = await nextRes.json();
+                    if (Array.isArray(nextData.events)) {
+                      rawEvents.push(...nextData.events);
+                    }
+                  }
+                } catch {
+                  // ignore optional next-day fetch error
+                }
+              }
+            }
+          }
 
           // Include live, upcoming scheduled, and active matchday finished events
           const activeEvents = rawEvents.filter((ev: any) => {

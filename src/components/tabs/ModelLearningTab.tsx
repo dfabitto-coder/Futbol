@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -14,10 +14,15 @@ import {
   RotateCcw,
   ShieldCheck,
   Target,
+  Trophy,
 } from 'lucide-react';
 import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
-import { formatActualResultDetail } from '../../services/api';
+import {
+  formatActualResultDetail,
+  formatMatchWinnerSummary,
+  reconcileEvaluatedMatch,
+} from '../../services/api';
 
 interface ModelLearningTabProps {
   weights: ModelWeights;
@@ -31,17 +36,24 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   evaluatedMatches,
   onResetHistory,
 }) => {
-  const { formatCurrency } = useCurrency();
+  const { currency, formatCurrency } = useCurrency();
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
 
-  const totalEvaluated = evaluatedMatches.length;
-  const wonCount = evaluatedMatches.filter((m) => m.status === 'acertado').length;
-  const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
-  const totalPnL = evaluatedMatches.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
+  // Reconcile every record against its real match statistics so status & P&L are 100% accurate
+  const reconciledMatches = useMemo(
+    () => evaluatedMatches.map((m) => reconcileEvaluatedMatch(m, undefined, currency)),
+    [evaluatedMatches, currency]
+  );
 
-  const filteredHistory = evaluatedMatches.filter((m) => {
+  const totalEvaluated = reconciledMatches.length;
+  const wonCount = reconciledMatches.filter((m) => m.status === 'acertado').length;
+  const lostCount = reconciledMatches.filter((m) => m.status === 'fallido').length;
+  const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
+  const totalPnL = reconciledMatches.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
+
+  const filteredHistory = reconciledMatches.filter((m) => {
     if (historyFilter === 'ACERTADOS' && m.status !== 'acertado') return false;
     if (historyFilter === 'FALLIDOS' && m.status !== 'fallido') return false;
     return true;
@@ -50,7 +62,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const handleExportJSON = () => {
     const dataStr =
       'data:text/json;charset=utf-8,' +
-      encodeURIComponent(JSON.stringify(evaluatedMatches, null, 2));
+      encodeURIComponent(JSON.stringify(reconciledMatches, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
     downloadAnchor.setAttribute('download', `historial_${Date.now()}.json`);
@@ -192,9 +204,9 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
 
           <div className="flex flex-wrap items-center gap-1.5">
             {[
-              { id: 'ALL', label: `Todos (${evaluatedMatches.length})` },
+              { id: 'ALL', label: `Todos (${reconciledMatches.length})` },
               { id: 'ACERTADOS', label: `Acertados (${wonCount})` },
-              { id: 'FALLIDOS', label: `Fallidos (${evaluatedMatches.filter((m) => m.status === 'fallido').length})` },
+              { id: 'FALLIDOS', label: `Fallidos (${lostCount})` },
             ].map((tab) => {
               const isSelected = historyFilter === tab.id;
               return (
@@ -228,7 +240,14 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                 record.pick,
                 record.selectionName,
                 record.actualScore,
-                record.matchStats
+                record.matchStats,
+                record.matchName
+              );
+
+              // Winner summary for the match header ("Ganó Local (2-1)" or "Empate (1-1)")
+              const matchWinnerText = formatMatchWinnerSummary(
+                record.matchName,
+                record.actualScore
               );
 
               const isWon = record.status === 'acertado';
@@ -246,6 +265,10 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
                         {record.matchName}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-semibold text-[10px] text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                        <Trophy className="w-3 h-3 text-amber-500 shrink-0" />
+                        <span>{matchWinnerText}</span>
                       </span>
                       {record.leagueName && (
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">

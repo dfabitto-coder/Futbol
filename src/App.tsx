@@ -20,7 +20,7 @@ import {
   enrichMatchesWithEngine,
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
-  formatActualResultDetail,
+  reconcileEvaluatedMatch,
 } from './services/api';
 import {
   CURRENT_MODEL_VERSION,
@@ -289,11 +289,15 @@ export function App() {
     return profiles.find((p) => p.id === activeProfileId) || profiles[0] || DEFAULT_PROFILES[0];
   }, [profiles, activeProfileId]);
 
-  // Evaluated matches memory
+  // Evaluated matches memory (reconciled on load to guarantee status matches real stats)
   const [evaluatedMatches, setEvaluatedMatches] = useState<EvaluatedMatch[]>(() => {
     try {
       const saved = localStorage.getItem('kvantbet_evaluated_matches');
-      return saved ? JSON.parse(saved) : [];
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed)
+        ? parsed.map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec))
+        : [];
     } catch {
       return [];
     }
@@ -352,7 +356,11 @@ export function App() {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
             if (cloudData.weights) setWeights(cloudData.weights);
             if (cloudData.records && cloudData.records.length > 0) {
-              setEvaluatedMatches(cloudData.records);
+              setEvaluatedMatches(
+                cloudData.records.map((rec) =>
+                  reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP')
+                )
+              );
             }
             if (cloudData.profiles && cloudData.profiles.length > 0) {
               setProfiles(cloudData.profiles);
@@ -454,28 +462,16 @@ export function App() {
         bankroll
       );
 
-      // Enrich existing evaluated matches with real ESPN matchStats if available
-      const statsByMatchId = new Map(
-        data.filter((m) => m.matchStats).map((m) => [m.id, m.matchStats!])
-      );
+      // Reconcile existing evaluated matches with real ESPN matchStats & re-verify acertado/fallido
+      const matchById = new Map(data.map((m) => [m.id, m]));
 
       setEvaluatedMatches((prev) => {
-        const enrichedPrev = prev.map((rec) => {
-          const freshStats = statsByMatchId.get(rec.matchId) || rec.matchStats;
-          const detail = formatActualResultDetail(
-            rec.pick,
-            rec.selectionName,
-            rec.actualScore,
-            freshStats
-          );
-          if (freshStats !== rec.matchStats || detail !== rec.actualResultDetail) {
-            return { ...rec, matchStats: freshStats, actualResultDetail: detail };
-          }
-          return rec;
-        });
+        const reconciledPrev = prev.map((rec) =>
+          reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency)
+        );
         return autoEval.newEvaluations.length > 0
-          ? [...autoEval.newEvaluations, ...enrichedPrev]
-          : enrichedPrev;
+          ? [...autoEval.newEvaluations, ...reconciledPrev]
+          : reconciledPrev;
       });
 
       if (autoEval.newEvaluations.length > 0) {
@@ -715,7 +711,13 @@ export function App() {
           if (cloudData) {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
             if (cloudData.weights) setWeights(cloudData.weights);
-            if (cloudData.records) setEvaluatedMatches(cloudData.records);
+            if (cloudData.records) {
+              setEvaluatedMatches(
+                cloudData.records.map((rec) =>
+                  reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || bankroll.currency)
+                )
+              );
+            }
             if (cloudData.profiles) setProfiles(cloudData.profiles);
             if (cloudData.versions) setVersions(cloudData.versions);
             if (cloudData.auditLog) setAuditLogs(cloudData.auditLog);

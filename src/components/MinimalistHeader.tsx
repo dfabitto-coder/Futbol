@@ -9,6 +9,7 @@ import {
   Cloud,
   Moon,
   RefreshCw,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { BankrollSettings } from '../types/football';
@@ -24,6 +25,7 @@ interface MinimalistHeaderProps {
   isDark: boolean;
   onToggleTheme: () => void;
   evaluatedCount: number;
+  onOpenMonteCarlo?: () => void;
 }
 
 export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
@@ -35,6 +37,7 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
   isRefreshing,
   isDark,
   onToggleTheme,
+  onOpenMonteCarlo,
 }) => {
   return (
     <header className="sticky top-0 z-40 w-full border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
@@ -51,6 +54,18 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
 
         {/* Right Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Monte Carlo Simulator */}
+          {onOpenMonteCarlo && (
+            <button
+              onClick={onOpenMonteCarlo}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/30 transition flex items-center gap-1.5 text-xs font-bold cursor-pointer shadow-xs"
+              title="Simulador Monte Carlo & Riesgo de Ruina"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden md:inline">Monte Carlo</span>
+            </button>
+          )}
+
           {/* Refresh */}
           <button
             onClick={onRefreshMatches}

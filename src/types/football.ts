@@ -130,6 +130,40 @@ export interface ValueEdgeSignal {
   clvEstimatedPct?: number; // Closing line value difference
   isTop5?: boolean; // ⭐ Entra en el Top 5 Global
   top5Rank?: number; // Posición 1..5
+
+  // Idea 1: CLV Tracker & Line Movement
+  openingOdds?: number;
+  oddsMovement?: 'DROPPING' | 'STABLE' | 'DRIFTING';
+  oddsMovementPct?: number;
+
+  // Idea 2: xG & Fatigue/Absence calibration impact
+  xGExpectedHome?: number;
+  xGExpectedAway?: number;
+  fatigueImpactText?: string;
+  keyAbsenceImpactText?: string;
+
+  // Idea 4: Market Liquidity & Execution Viability
+  liquidityTier?: 'ALTA' | 'MEDIA' | 'MODERADA';
+  executionViabilityScore?: number; // 0-100 score
+  isStaleWarning?: boolean;
+  staleWarningText?: string;
+}
+
+export interface MonteCarloSimulationResult {
+  iterations: number;
+  totalBets: number;
+  initialBankroll: number;
+  medianFinalBankroll: number;
+  p10Bankroll: number;
+  p90Bankroll: number;
+  maxDrawdownAvgPct: number;
+  drawdownRisk10Pct: number;
+  drawdownRisk20Pct: number;
+  drawdownRisk30Pct: number;
+  riskOfRuinPct: number;
+  winRatePct: number;
+  dynamicKellySuggested: number;
+  trajectories: number[][];
 }
 
 export interface QuantitativeFactors {

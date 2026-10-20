@@ -13,6 +13,7 @@ import {
   ModelVersionRecord,
   ModelWeights,
   SearchProfile,
+  ValueEdgeSignal,
   WatchlistEntry,
 } from './types/football';
 import {
@@ -33,6 +34,7 @@ import { ModelLearningTab } from './components/tabs/ModelLearningTab';
 import { VariablesAndFiltersTab } from './components/tabs/VariablesAndFiltersTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
 import { FirebaseSyncModal } from './components/FirebaseSyncModal';
+import { MonteCarloModal } from './components/MonteCarloModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   getConnectedEmail,
@@ -148,6 +150,7 @@ export function App() {
     return getConnectedEmail();
   });
   const [isFirebaseSyncOpen, setIsFirebaseSyncOpen] = useState<boolean>(false);
+  const [isMonteCarloOpen, setIsMonteCarloOpen] = useState<boolean>(false);
 
   // Bankroll
   const [bankroll, setBankroll] = useState<BankrollSettings>(() => {
@@ -158,6 +161,19 @@ export function App() {
       return DEFAULT_BANKROLL;
     }
   });
+
+  const handleApplyDynamicKelly = (newMultiplier: number) => {
+    setBankroll((prev) => {
+      const updated = { ...prev, kellyFractionMultiplier: newMultiplier };
+      try {
+        localStorage.setItem('kvantbet_bankroll', JSON.stringify(updated));
+      } catch (e) {}
+      if (currentUserEmail) {
+        saveUserDataToFirestore(currentUserEmail, { bankroll: updated }).catch(console.error);
+      }
+      return updated;
+    });
+  };
 
   // Model Weights: auto-adjusted by finished matches
   const [weights, setWeights] = useState<ModelWeights>(() => {
@@ -384,6 +400,17 @@ export function App() {
     if (rawMatches.length === 0) return [];
     return enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5);
   }, [rawMatches, weights, bankroll, activeProfile]);
+
+  // Positive EV signals pool for Monte Carlo simulations
+  const allValueSignals = useMemo(() => {
+    const list: ValueEdgeSignal[] = [];
+    matches.forEach((m) => {
+      (m.prediction.allSignals || []).forEach((sig) => {
+        if (sig.edgePct >= 2.5) list.push(sig);
+      });
+    });
+    return list;
+  }, [matches]);
 
   // Profile operations
   const handleSelectProfile = (p: SearchProfile) => {

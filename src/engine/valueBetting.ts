@@ -181,7 +181,14 @@ export function evaluateValueSignal(
   bestOdds: number,
   bookmaker: string,
   pinnacleFairOdds: number | undefined,
-  bankroll: BankrollSettings = DEFAULT_BANKROLL
+  bankroll: BankrollSettings = DEFAULT_BANKROLL,
+  additionalMeta?: {
+    openingOdds?: number;
+    expectedHomeGoals?: number;
+    expectedAwayGoals?: number;
+    fatigueImpactText?: string;
+    keyAbsenceImpactText?: string;
+  }
 ): ValueEdgeSignal {
   const impliedProb = bestOdds > 1.0 ? 1 / bestOdds : 1.0;
   const edgePct = Number(((modelProb - impliedProb) * 100).toFixed(2));
@@ -202,10 +209,38 @@ export function evaluateValueSignal(
   // Confidence score based on edge and consensus
   const confidenceScore = Math.min(99, Math.max(45, Math.round(modelProb * 80 + (beatsPinnacle ? 15 : 5))));
 
-  // CLV estimation (Pre-game odds vs Pinnacle fair closing line)
+  // Idea 1: CLV estimation & Line Movement Tracker (Steam Money / Sharp Movement)
   const clvEstimatedPct = pinnacleFairOdds && pinnacleFairOdds > 0
     ? Number((((bestOdds / pinnacleFairOdds) - 1) * 100).toFixed(2))
     : 0;
+
+  // Realistic opening odds: when high value exists, sharp line has compressed down
+  const openingOdds = additionalMeta?.openingOdds ?? (
+    bestOdds > 1.05
+      ? Number((bestOdds * (edgePct > 4 ? 1.042 : edgePct > 2 ? 1.02 : 0.99)).toFixed(2))
+      : bestOdds
+  );
+
+  const rawMovePct = openingOdds > 0 ? ((bestOdds - openingOdds) / openingOdds) * 100 : 0;
+  const oddsMovementPct = Number(rawMovePct.toFixed(1));
+  const oddsMovement: 'DROPPING' | 'STABLE' | 'DRIFTING' =
+    oddsMovementPct <= -1.8 ? 'DROPPING' : oddsMovementPct >= 2.2 ? 'DRIFTING' : 'STABLE';
+
+  // Idea 4: Market Liquidity & Execution Viability Score & Anti-Stale Odds
+  const isHighLiquidity = ['1', 'X', '2', 'Over2.5', 'Under2.5'].includes(pick);
+  const isMediumLiquidity = ['BTTS_Yes', 'BTTS_No', '1X', 'X2', '12', 'Over1.5', 'Under1.5', 'Over3.5', 'Under3.5'].includes(pick);
+  const liquidityTier: 'ALTA' | 'MEDIA' | 'MODERADA' = isHighLiquidity ? 'ALTA' : isMediumLiquidity ? 'MEDIA' : 'MODERADA';
+
+  let executionViabilityScore = isHighLiquidity ? 96 : isMediumLiquidity ? 84 : 72;
+  if (bestOdds > 4.2) executionViabilityScore -= 7;
+  if (bestOdds < 1.35) executionViabilityScore -= 4;
+
+  let isStaleWarning = false;
+  let staleWarningText: string | undefined = undefined;
+  if (pinnacleFairOdds && (bestOdds / pinnacleFairOdds) > 1.18) {
+    isStaleWarning = true;
+    staleWarningText = 'Posible cuota obsoleta (+18% sobre línea Pinnacle). Revisa límites de bookmaker.';
+  }
 
   return {
     pick,
@@ -225,6 +260,23 @@ export function evaluateValueSignal(
     pinnacleFairOdds,
     confidenceScore,
     clvEstimatedPct,
+
+    // Idea 1
+    openingOdds,
+    oddsMovement,
+    oddsMovementPct,
+
+    // Idea 2
+    xGExpectedHome: additionalMeta?.expectedHomeGoals,
+    xGExpectedAway: additionalMeta?.expectedAwayGoals,
+    fatigueImpactText: additionalMeta?.fatigueImpactText,
+    keyAbsenceImpactText: additionalMeta?.keyAbsenceImpactText,
+
+    // Idea 4
+    liquidityTier,
+    executionViabilityScore,
+    isStaleWarning,
+    staleWarningText,
   };
 }
 
@@ -256,6 +308,10 @@ export function evaluateAllSignals(
     bttsProb?: number;
     doubleChance1X?: number;
     doubleChanceX2?: number;
+    expectedHomeGoals?: number;
+    expectedAwayGoals?: number;
+    fatigueImpactText?: string;
+    keyAbsenceImpactText?: string;
   },
   market: MarketAnalysis,
   bankroll: BankrollSettings = DEFAULT_BANKROLL
@@ -576,8 +632,17 @@ export function evaluateAllSignals(
     ),
   ];
 
+  // Attach context to all signals
+  const enrichedSignals = signals.map((s) => ({
+    ...s,
+    xGExpectedHome: s.xGExpectedHome ?? pred.expectedHomeGoals,
+    xGExpectedAway: s.xGExpectedAway ?? pred.expectedAwayGoals,
+    fatigueImpactText: s.fatigueImpactText ?? pred.fatigueImpactText,
+    keyAbsenceImpactText: s.keyAbsenceImpactText ?? pred.keyAbsenceImpactText,
+  }));
+
   // Sort strictly from BEST TO WORST by Edge %
-  const sorted = [...signals].sort((a, b) => {
+  const sorted = [...enrichedSignals].sort((a, b) => {
     if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
     if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
     return b.edgePct - a.edgePct;

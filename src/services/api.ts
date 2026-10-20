@@ -157,6 +157,18 @@ export function enrichMatchesWithEngine(
       bttsProb: inference.dixonColes.bttsYesProb,
       doubleChance1X: inference.dixonColes.dc1XProb,
       doubleChanceX2: inference.dixonColes.dcX2Prob,
+      expectedHomeGoals: inference.lambda,
+      expectedAwayGoals: inference.mu,
+      fatigueImpactText: (m.homeTeam?.restDays && m.homeTeam.restDays <= 3)
+        ? `Fatiga intersemanal local (${m.homeTeam.restDays}d descanso)`
+        : (m.awayTeam?.restDays && m.awayTeam.restDays <= 3)
+        ? `Fatiga intersemanal visitante (${m.awayTeam.restDays}d descanso)`
+        : `Descanso equilibrado (${m.homeTeam?.restDays ?? 6}d vs ${m.awayTeam?.restDays ?? 6}d)`,
+      keyAbsenceImpactText: m.homeTeam?.keyPlayerMissing
+        ? `Baja sensible titular en ${m.homeTeam.name}`
+        : m.awayTeam?.keyPlayerMissing
+        ? `Baja sensible titular en ${m.awayTeam.name}`
+        : 'Plantillas principales completas',
     };
 
     const signalsResult = evaluateAllSignals(

@@ -289,14 +289,15 @@ export function App() {
     return profiles.find((p) => p.id === activeProfileId) || profiles[0] || DEFAULT_PROFILES[0];
   }, [profiles, activeProfileId]);
 
-  // Evaluated matches memory (reconciled on load to guarantee status matches real stats)
+  // Evaluated matches memory (reconciled on load to guarantee status & currency scale match real stats)
   const [evaluatedMatches, setEvaluatedMatches] = useState<EvaluatedMatch[]>(() => {
     try {
+      const savedCurr = normalizeCurrencyCode(localStorage.getItem('kvantbet_currency') || 'COP');
       const saved = localStorage.getItem('kvantbet_evaluated_matches');
       if (!saved) return [];
       const parsed = JSON.parse(saved);
       return Array.isArray(parsed)
-        ? parsed.map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec))
+        ? parsed.map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr))
         : [];
     } catch {
       return [];
@@ -587,6 +588,9 @@ export function App() {
       initialCurrency={bankroll.currency}
       onCurrencyChange={(newCurr) => {
         setBankroll((prev) => ({ ...prev, currency: newCurr }));
+        setEvaluatedMatches((prev) =>
+          prev.map((rec) => reconcileEvaluatedMatch(rec, undefined, newCurr))
+        );
       }}
     >
       <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>

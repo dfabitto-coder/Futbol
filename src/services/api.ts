@@ -296,9 +296,23 @@ export function reconcileEvaluatedMatch(
     }
   }
 
-  const stake = rec.stake || 15000;
-  const odds = rec.odds || 1.95;
   const isCOP = (currency || 'COP').toUpperCase() === 'COP';
+  const rawStake = rec.stake && rec.stake > 0 ? rec.stake : isCOP ? 30000 : 30;
+
+  // Normalize legacy stakes & balances across currency scales:
+  // Old records saved when bankroll was ~1,000-1,500 have stake < 1,000 (e.g. 30 instead of 30,000 COP).
+  // In COP, scale stakes < 1,000 by x1,000 (e.g. $30 -> $30.000, -$121 -> -$121.000).
+  // In USD/EUR, scale COP stakes >= 1,000 by /1,000 (e.g. $30.000 -> $30.00).
+  let stake = rawStake;
+  if (isCOP && rawStake < 1000) {
+    stake = Math.round(rawStake * 1000);
+  } else if (!isCOP && rawStake >= 1000) {
+    stake = Number((rawStake / 1000).toFixed(2));
+  } else {
+    stake = isCOP ? Math.round(rawStake) : Number(rawStake.toFixed(2));
+  }
+
+  const odds = rec.odds || 1.95;
   const rawProfit = isVoid ? 0 : won ? stake * (odds - 1) : -stake;
   const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
   const status: 'acertado' | 'fallido' | 'anulado' = isVoid ? 'anulado' : won ? 'acertado' : 'fallido';
@@ -313,6 +327,7 @@ export function reconcileEvaluatedMatch(
 
   return {
     ...rec,
+    stake,
     actualScore: scoreStr,
     actualOutcome,
     status,

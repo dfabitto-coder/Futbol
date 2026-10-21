@@ -32,6 +32,7 @@ import { MainTabId, MinimalistTabBar } from './components/MinimalistTabBar';
 import { Top5Tab } from './components/tabs/Top5Tab';
 import { isMatchCurrentlyLive, MatchesTab } from './components/tabs/MatchesTab';
 import { ModelLearningTab } from './components/tabs/ModelLearningTab';
+import { MarketsPerformanceTab } from './components/tabs/MarketsPerformanceTab';
 import { VariablesAndFiltersTab } from './components/tabs/VariablesAndFiltersTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
 import { FirebaseSyncModal } from './components/FirebaseSyncModal';
@@ -679,7 +680,15 @@ export function App() {
           />
         )}
 
-        {/* Tab 4: Filtros de Búsqueda */}
+        {/* Tab 4: Aciertos Mercados (Todos los 15 mercados de cada partido de mayor a menor) */}
+        {activeTab === 'markets' && (
+          <MarketsPerformanceTab
+            evaluatedMatches={evaluatedMatches}
+            matches={matches}
+          />
+        )}
+
+        {/* Tab 5: Filtros de Búsqueda */}
         {activeTab === 'filters' && (
           <VariablesAndFiltersTab
             activeProfile={activeProfile}

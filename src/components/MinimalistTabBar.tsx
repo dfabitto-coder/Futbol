@@ -6,6 +6,7 @@
 import React from 'react';
 import {
   Award,
+  BarChart3,
   Calendar,
   History,
   SlidersHorizontal,
@@ -16,6 +17,7 @@ export type MainTabId =
   | 'top5'
   | 'matches'
   | 'learning'
+  | 'markets'
   | 'filters'
   | 'settings';
 
@@ -47,6 +49,11 @@ export const MinimalistTabBar: React.FC<MinimalistTabBarProps> = ({
       id: 'learning' as MainTabId,
       label: 'Historial',
       icon: History,
+    },
+    {
+      id: 'markets' as MainTabId,
+      label: 'Aciertos Mercados',
+      icon: BarChart3,
     },
     {
       id: 'filters' as MainTabId,

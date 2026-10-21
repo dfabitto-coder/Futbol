@@ -330,6 +330,21 @@ export interface ValidationRecord {
   clvEstimatedPct?: number;
 }
 
+export interface MarketEvaluationItem {
+  marketKey: string;
+  marketLabel: string;
+  modelEngine: StatisticalEngineType;
+  pick: BetPick;
+  selectionName: string;
+  modelProb: number;
+  odds: number;
+  edgePct: number;
+  status: 'acertado' | 'fallido' | 'anulado';
+  actualResultDetail: string;
+  stake: number;
+  profitOrLoss: number;
+}
+
 export interface EvaluatedMatch {
   id: string;
   matchId: string;
@@ -357,6 +372,7 @@ export interface EvaluatedMatch {
   marketCategory?: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
   actualResultDetail?: string;
   matchStats?: RealMatchStats;
+  allMarketEvaluations?: MarketEvaluationItem[];
 }
 
 export interface ModelVersionRecord {

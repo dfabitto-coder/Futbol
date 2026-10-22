@@ -17,6 +17,7 @@ import {
   WatchlistEntry,
 } from './types/football';
 import {
+  deduplicateEvaluatedMatches,
   enrichMatchesWithEngine,
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
@@ -309,9 +310,11 @@ export function App() {
       if (!saved) return [];
       const parsed = JSON.parse(saved);
       if (!Array.isArray(parsed)) return [];
-      return parsed
-        .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr))
-        .filter((rec: EvaluatedMatch) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, initialProfile));
+      return deduplicateEvaluatedMatches(
+        parsed
+          .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr, initialProfile))
+          .filter((rec: EvaluatedMatch) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, initialProfile))
+      );
     } catch {
       return [];
     }
@@ -378,11 +381,13 @@ export function App() {
                 (cloudData.profiles || profiles)[0] ||
                 activeProfile;
               setEvaluatedMatches(
-                cloudData.records
-                  .map((rec) =>
-                    reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP')
-                  )
-                  .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, cloudProfile))
+                deduplicateEvaluatedMatches(
+                  cloudData.records
+                    .map((rec) =>
+                      reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP', cloudProfile)
+                    )
+                    .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, cloudProfile))
+                )
               );
             }
             if (cloudData.versions && cloudData.versions.length > 0) {
@@ -476,12 +481,13 @@ export function App() {
 
       // Reconcile existing evaluated matches with real ESPN matchStats & filter strictly by global filters
       const matchById = new Map(data.map((m) => [m.id, m]));
-      const validExisting = evaluatedMatches
-        .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency))
-        .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile));
+      const validExisting = deduplicateEvaluatedMatches(
+        evaluatedMatches
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+          .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
+      );
 
-      // AUTOMATIC EVALUATION & CALIBRATION (CORRECCIÓN 3):
-      // Before saving any finished match bet, strictly verify it passes global filters
+      // AUTOMATIC EVALUATION & CALIBRATION (Punto 4: Mejor Valor Único y Deduplicado):
       const autoEval = evaluateFinishedMatchesAutomatically(
         data,
         validExisting,
@@ -491,9 +497,11 @@ export function App() {
       );
 
       setEvaluatedMatches(
-        autoEval.newEvaluations.length > 0
-          ? [...autoEval.newEvaluations, ...validExisting]
-          : validExisting
+        deduplicateEvaluatedMatches(
+          autoEval.newEvaluations.length > 0
+            ? [...autoEval.newEvaluations, ...validExisting]
+            : validExisting
+        )
       );
 
       if (autoEval.newEvaluations.length > 0) {
@@ -535,9 +543,11 @@ export function App() {
     if (matches.length === 0) return;
     const matchById = new Map(matches.map((m) => [m.id, m]));
     setEvaluatedMatches((prev) => {
-      const validPrev = prev
-        .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency))
-        .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile));
+      const validPrev = deduplicateEvaluatedMatches(
+        prev
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+          .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
+      );
 
       const autoEval = evaluateFinishedMatchesAutomatically(
         matches,
@@ -547,9 +557,11 @@ export function App() {
         activeProfile
       );
 
-      return autoEval.newEvaluations.length > 0
-        ? [...autoEval.newEvaluations, ...validPrev]
-        : validPrev;
+      return deduplicateEvaluatedMatches(
+        autoEval.newEvaluations.length > 0
+          ? [...autoEval.newEvaluations, ...validPrev]
+          : validPrev
+      );
     });
   }, [activeProfile, matches]);
 

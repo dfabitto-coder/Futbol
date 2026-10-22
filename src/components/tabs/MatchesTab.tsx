@@ -18,7 +18,12 @@ import {
 import { FilterObjective, LeagueId, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { LEAGUES_DATA } from '../LeagueFilter';
 import { useCurrency } from '../../context/CurrencyContext';
-import { doesSignalPassGlobalFilters, useFilterContext } from '../../context/FilterContext';
+import {
+  deduplicateCorrelatedSignals,
+  doesSignalPassGlobalFilters,
+  getFilteredMatchSignals,
+  useFilterContext,
+} from '../../context/FilterContext';
 
 /**
  * Determines whether a match is currently live in play based on official ESPN status & clock tokens.
@@ -110,22 +115,29 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   };
 
   const getMatchHighestProbSignal = (m: Match): ValueEdgeSignal | undefined => {
-    const signals = (m.prediction.allSignals || []).filter(
-      (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
-    );
-    if (signals.length === 0) return undefined;
-    return [...signals].sort((a, b) => b.modelProb - a.modelProb)[0];
-  };
-
-  const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
-    const signals = (m.prediction.allSignals || []).filter(
-      (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
+    const signals = deduplicateCorrelatedSignals(
+      (m.prediction.allSignals || []).filter(
+        (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
+      )
     );
     if (signals.length === 0) return undefined;
     return [...signals].sort((a, b) => {
-      if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
-      if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
+      if (b.modelProb !== a.modelProb) return b.modelProb - a.modelProb;
       return b.edgePct - a.edgePct;
+    })[0];
+  };
+
+  // Punto 1 & 3: Busca entre TODOS los mercados válidos deduplicados y selecciona ESTRICTAMENTE el que tenga el Edge más alto
+  const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
+    const signals = deduplicateCorrelatedSignals(
+      (m.prediction.allSignals || []).filter(
+        (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
+      )
+    );
+    if (signals.length === 0) return undefined;
+    return [...signals].sort((a, b) => {
+      if (b.edgePct !== a.edgePct) return b.edgePct - a.edgePct;
+      return b.bestOdds - a.bestOdds;
     })[0];
   };
 
@@ -394,25 +406,11 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
             const timeStr = kickoff.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 
-            const compatibleSignals = (m.prediction.allSignals || []).filter(
-              (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
+            const sortedSignals = getFilteredMatchSignals(m, activeProfile).filter((s) =>
+              isCompatibleMultiEngineMarket(s.pick)
             );
 
-            const sortedSignals = [...compatibleSignals].sort((a, b) => {
-              if (filterObjective === 'PROBABILITY') {
-                return b.modelProb - a.modelProb;
-              }
-              const aAnom = a.isAnomalousEdge || a.edgePct > 10.0;
-              const bAnom = b.isAnomalousEdge || b.edgePct > 10.0;
-              if (!aAnom && bAnom) return -1;
-              if (aAnom && !bAnom) return 1;
-              return b.edgePct - a.edgePct;
-            });
-
-            const topSignal =
-              filterObjective === 'PROBABILITY'
-                ? getMatchHighestProbSignal(m)
-                : getMatchBestValueSignal(m);
+            const topSignal = sortedSignals[0];
 
             return (
               <div

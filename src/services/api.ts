@@ -37,6 +37,7 @@ import {
   LEAGUES_CONFIG,
 } from './espnDirect';
 import {
+  deduplicateCorrelatedSignals,
   doesSignalPassGlobalFilters,
   getFilteredMatchSignals,
 } from '../context/FilterContext';
@@ -446,8 +447,21 @@ export function evaluateAllMarketsForMatch(
 export function reconcileEvaluatedMatch(
   rec: EvaluatedMatch,
   freshMatch?: Match,
-  currency: string = 'COP'
+  currency: string = 'COP',
+  activeProfile?: SearchProfile
 ): EvaluatedMatch {
+  // Punto 4: Si tenemos el partido oficial (freshMatch), aseguramos que el registro del historial
+  // utilice ESTRICTAMENTE el Mejor Valor Único y Deduplicado (el de mayor Edge real que pase los filtros)
+  const bestUniqueSig = freshMatch ? getFilteredMatchSignals(freshMatch, activeProfile)[0] : undefined;
+
+  const effectivePick = bestUniqueSig?.pick ?? rec.pick ?? '1';
+  const effectiveSelectionName = bestUniqueSig?.selectionName ?? rec.selectionName ?? '';
+  const effectiveOdds = bestUniqueSig?.bestOdds ?? rec.odds ?? 1.95;
+  const effectiveBookmaker = bestUniqueSig?.bookmaker ?? rec.bookmaker ?? 'Pinnacle';
+  const effectiveModelProb = bestUniqueSig?.modelProb ?? rec.modelProb;
+  const effectiveImpliedProb = bestUniqueSig?.impliedProb ?? rec.impliedProb;
+  const effectiveEdgePct = bestUniqueSig?.edgePct ?? rec.edgePct;
+
   const scoreStr =
     freshMatch && freshMatch.homeScore !== undefined && freshMatch.awayScore !== undefined
       ? `${freshMatch.homeScore}-${freshMatch.awayScore}`
@@ -491,10 +505,9 @@ export function reconcileEvaluatedMatch(
     totalCards: actualCards,
   };
 
-  const pick = rec.pick || '';
   const { won, isVoid, marketCategory } = evaluateSingleSelectionOutcome(
-    pick,
-    rec.selectionName || '',
+    effectivePick,
+    effectiveSelectionName,
     rec.matchName || '',
     homeGoals,
     awayGoals,
@@ -503,25 +516,31 @@ export function reconcileEvaluatedMatch(
   );
 
   const isCOP = (currency || 'COP').toUpperCase() === 'COP';
-  const rawStake = rec.stake && rec.stake > 0 ? rec.stake : isCOP ? 30000 : 30;
+  const baseStake =
+    bestUniqueSig?.recommendedStake && bestUniqueSig.recommendedStake > 0
+      ? bestUniqueSig.recommendedStake
+      : rec.stake && rec.stake > 0
+      ? rec.stake
+      : isCOP
+      ? 30000
+      : 30;
 
-  let stake = rawStake;
-  if (isCOP && rawStake < 1000) {
-    stake = Math.round(rawStake * 1000);
-  } else if (!isCOP && rawStake >= 1000) {
-    stake = Number((rawStake / 1000).toFixed(2));
+  let stake = baseStake;
+  if (isCOP && baseStake < 1000) {
+    stake = Math.round(baseStake * 1000);
+  } else if (!isCOP && baseStake >= 1000) {
+    stake = Number((baseStake / 1000).toFixed(2));
   } else {
-    stake = isCOP ? Math.round(rawStake) : Number(rawStake.toFixed(2));
+    stake = isCOP ? Math.round(baseStake) : Number(baseStake.toFixed(2));
   }
 
-  const odds = rec.odds || 1.95;
-  const rawProfit = isVoid ? 0 : won ? stake * (odds - 1) : -stake;
+  const rawProfit = isVoid ? 0 : won ? stake * (effectiveOdds - 1) : -stake;
   const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
   const status: 'acertado' | 'fallido' | 'anulado' = isVoid ? 'anulado' : won ? 'acertado' : 'fallido';
 
   const actualResultDetail = formatActualResultDetail(
-    pick,
-    rec.selectionName,
+    effectivePick,
+    effectiveSelectionName,
     scoreStr,
     matchStats,
     rec.matchName
@@ -542,6 +561,13 @@ export function reconcileEvaluatedMatch(
 
   return {
     ...rec,
+    pick: effectivePick,
+    selectionName: effectiveSelectionName,
+    odds: effectiveOdds,
+    bookmaker: effectiveBookmaker,
+    modelProb: effectiveModelProb,
+    impliedProb: effectiveImpliedProb,
+    edgePct: effectiveEdgePct,
     stake,
     actualScore: scoreStr,
     actualOutcome,
@@ -552,6 +578,22 @@ export function reconcileEvaluatedMatch(
     actualResultDetail,
     allMarketEvaluations,
   };
+}
+
+/**
+ * Ensures at most ONE EvaluatedMatch record per match (deduplicated by matchId and matchName),
+ * keeping the one with the highest real Edge.
+ */
+export function deduplicateEvaluatedMatches(records: EvaluatedMatch[]): EvaluatedMatch[] {
+  const byMatchKey = new Map<string, EvaluatedMatch>();
+  for (const rec of records) {
+    const key = rec.matchId || rec.matchName;
+    const existing = byMatchKey.get(key);
+    if (!existing || rec.edgePct > existing.edgePct) {
+      byMatchKey.set(key, rec);
+    }
+  }
+  return Array.from(byMatchKey.values());
 }
 
 export interface FetchMatchesOptions {
@@ -742,14 +784,14 @@ export function enrichMatchesWithEngine(
     };
   });
 
-  // Calculate Global Top 5 across ALL markets and ALL matches strictly respecting activeProfile filters!
-  // STRICT SAFETY CAP: Exclude any signal where edgePct > 10.0% or that fails global filters
+  // Punto 2 & 3: Lista plana global con TODOS los picks deduplicados de TODOS los partidos,
+  // ordenados ESTRICTAMENTE de mayor a menor Edge real (sin priorizar isDoubleSignal sobre el Edge).
   const allGlobalSignals: Array<{ matchId: string; pick: string; signal: any }> = [];
   processed.forEach((m) => {
-    (m.prediction.allSignals || []).forEach((sig) => {
-      if (doesSignalPassGlobalFilters(sig, m, activeProfile)) {
-        allGlobalSignals.push({ matchId: m.id, pick: sig.pick, signal: sig });
-      }
+    if (m.status === 'finished') return;
+    const deduplicatedValid = getFilteredMatchSignals(m, activeProfile);
+    deduplicatedValid.forEach((sig) => {
+      allGlobalSignals.push({ matchId: m.id, pick: sig.pick, signal: sig });
     });
   });
 
@@ -761,9 +803,10 @@ export function enrichMatchesWithEngine(
       }
       return b.signal.edgePct - a.signal.edgePct;
     }
-    if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
-    if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
-    return b.signal.edgePct - a.signal.edgePct;
+    if (b.signal.edgePct !== a.signal.edgePct) {
+      return b.signal.edgePct - a.signal.edgePct;
+    }
+    return b.signal.bestOdds - a.signal.bestOdds;
   });
 
   const topLimit = Math.max(1, top5Count);
@@ -773,8 +816,10 @@ export function enrichMatchesWithEngine(
     topSignalMap.set(`${item.matchId}_${item.pick}`, idx + 1);
   });
 
-  // Tag signals and mark Top 5 status clearly
+  // Tag signals, deduplicate correlated risks per match, and set bestSignal strictly to the #1 highest-Edge pick
   processed.forEach((m) => {
+    m.prediction.allSignals = deduplicateCorrelatedSignals(m.prediction.allSignals);
+
     let matchHasTop5 = false;
     m.prediction.allSignals.forEach((sig) => {
       const rank = topSignalMap.get(`${m.id}_${sig.pick}`);
@@ -788,7 +833,7 @@ export function enrichMatchesWithEngine(
       }
     });
 
-    // Re-sort match signals: signals passing global filters first, then by active objective
+    // Re-sort match signals: signals passing global filters first, then strictly by highest real Edge (or Probability)
     m.prediction.allSignals.sort((a, b) => {
       const aPass = doesSignalPassGlobalFilters(a, m, activeProfile);
       const bPass = doesSignalPassGlobalFilters(b, m, activeProfile);
@@ -801,14 +846,14 @@ export function enrichMatchesWithEngine(
       if (aAnomalous && !bAnomalous) return 1;
 
       if (objective === 'PROBABILITY') {
-        return b.modelProb - a.modelProb;
+        if (b.modelProb !== a.modelProb) return b.modelProb - a.modelProb;
+        return b.edgePct - a.edgePct;
       }
-      if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
-      if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
-      return b.edgePct - a.edgePct;
+      if (b.edgePct !== a.edgePct) return b.edgePct - a.edgePct;
+      return b.bestOdds - a.bestOdds;
     });
 
-    // Pick bestSignal strictly from signals that pass all active global filters
+    // Punto 1: bestSignal es ESTRICTAMENTE el mercado deduplicado con mayor Edge real
     const validMatchSignals = getFilteredMatchSignals(m, activeProfile);
     m.prediction.bestSignal = validMatchSignals.length > 0 ? validMatchSignals[0] : undefined;
     m.isTop5 = matchHasTop5;
@@ -992,8 +1037,9 @@ export function evaluateFinishedMatchesAutomatically(
       matchStats,
     };
 
-    const evalRecord = reconcileEvaluatedMatch(initialRecord, m, bankroll.currency);
+    const evalRecord = reconcileEvaluatedMatch(initialRecord, m, bankroll.currency, activeProfile);
     newEvaluations.push(evalRecord);
+    existingIds.add(m.id);
 
     // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets:
     const { updatedWeights: wStep, deltas } = calibrateWeights(

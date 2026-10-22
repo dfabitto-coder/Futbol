@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { BankrollSettings, FilterObjective, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
-import { doesSignalPassGlobalFilters, useFilterContext } from '../../context/FilterContext';
+import { getFilteredMatchSignals, useFilterContext } from '../../context/FilterContext';
 
 interface Top5TabProps {
   matches: Match[];
@@ -67,6 +67,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
 
   const minProbThreshold = (activeProfile.minProbability || (currentObjective === 'PROBABILITY' ? 60 : 40)) / 100;
 
+  // Punto 2 & 3: Lista plana con TODOS los picks válidos y deduplicados de TODOS los partidos
   const allCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
 
   matches.forEach((m) => {
@@ -79,15 +80,14 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
       return;
     }
 
-    (m.prediction.allSignals || []).forEach((sig) => {
+    // getFilteredMatchSignals ya aplica los filtros globales y deduplica X2 vs AH +0.5 (conservando mejor cuota)
+    const matchValidDeduplicatedSignals = getFilteredMatchSignals(m, activeProfile);
+
+    matchValidDeduplicatedSignals.forEach((sig) => {
       if (!isCoreMarket(sig.pick)) return;
 
-      // CORRECCIÓN 1 & 2: Validación estricta contra el estado global de Filtros
-      // (cuotas min-max, mercados activos, probabilidad mínima, Cap +10% Edge y bloqueo anti-empates)
-      if (!doesSignalPassGlobalFilters(sig, m, activeProfile)) return;
-
       if (selectedMarketCategory !== 'all') {
-        if (selectedMarketCategory === '1X2' && !['1', 'X', '2'].includes(sig.pick)) return;
+        if (selectedMarketCategory === '1X2' && !['1', 'X', '2', '1X', 'X2', '12'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'OU25' && !['Over2.5', 'Under2.5', 'Over1.5', 'Under1.5', 'Over3.5', 'Under3.5'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'BTTS' && !['BTTS_Yes', 'BTTS_No'].includes(sig.pick)) return;
         if (selectedMarketCategory === 'CORNERS' && !sig.pick.startsWith('Corners_')) return;
@@ -99,6 +99,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     });
   });
 
+  // Punto 2: Ordenar ESTRICTAMENTE de mayor a menor Edge real (o mayor a menor Probabilidad en modo PROBABILITY)
   allCandidates.sort((a, b) => {
     if (currentObjective === 'PROBABILITY') {
       if (b.signal.modelProb !== a.signal.modelProb) {
@@ -106,9 +107,10 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
       }
       return b.signal.edgePct - a.signal.edgePct;
     } else {
-      if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
-      if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
-      return b.signal.edgePct - a.signal.edgePct;
+      if (b.signal.edgePct !== a.signal.edgePct) {
+        return b.signal.edgePct - a.signal.edgePct;
+      }
+      return b.signal.bestOdds - a.signal.bestOdds;
     }
   });
 

@@ -34,10 +34,44 @@ export function mapPickToSupportedMarket(pick: BetPick | string): SupportedMarke
 }
 
 /**
- * CORRECCIÓN 2 (BLOQUEO DE EMPATES ASIMÉTRICOS):
- * Regla de seguridad matemática en Dixon-Coles:
+ * DEDUPLICACIÓN DE RIESGOS EQUIVALENTES (Punto 3):
+ * Si en un mismo partido existen mercados que representan exactamente el mismo riesgo matemático:
+ * - "X2" (Empate o Visitante) y "AH +0.5 Visitante" ('AH_+0.5_Away')
+ * - "1" (Local) y "AH -0.5 Local" ('AH_-0.5_Home')
+ * conserva ÚNICAMENTE uno: el que tenga la mejor cuota (bestOdds), o mayor Edge en caso de empate.
+ */
+export function getRiskEquivalenceKey(pick: BetPick | string): string {
+  if (pick === 'X2' || pick === 'AH_+0.5_Away') return 'EQUIV_AWAY_OR_DRAW_PLUS_05';
+  if (pick === '1' || pick === 'AH_-0.5_Home') return 'EQUIV_HOME_WIN_MINUS_05';
+  return pick;
+}
+
+export function deduplicateCorrelatedSignals(signals: ValueEdgeSignal[]): ValueEdgeSignal[] {
+  const bestByRiskGroup = new Map<string, ValueEdgeSignal>();
+
+  for (const sig of signals) {
+    const groupKey = getRiskEquivalenceKey(sig.pick);
+    const existing = bestByRiskGroup.get(groupKey);
+    if (!existing) {
+      bestByRiskGroup.set(groupKey, sig);
+    } else {
+      // Conservar estrictamente el de mejor cuota (o mayor edgePct si las cuotas son idénticas)
+      if (
+        sig.bestOdds > existing.bestOdds + 1e-6 ||
+        (Math.abs(sig.bestOdds - existing.bestOdds) <= 1e-6 && sig.edgePct > existing.edgePct)
+      ) {
+        bestByRiskGroup.set(groupKey, sig);
+      }
+    }
+  }
+
+  return Array.from(bestByRiskGroup.values());
+}
+
+/**
+ * BLOQUEO DE EMPATES ASIMÉTRICOS:
  * Si un equipo tiene más del 60% de probabilidad de ganar (homeProb > 0.60 o awayProb > 0.60),
- * o si el pick es un empate con cuota desproporcionada de claro no-favorito, elimina automáticamente el pick de "Empate".
+ * elimina automáticamente el pick de "Empate".
  */
 export function isAsymmetricDrawPick(
   pick: BetPick | string,
@@ -56,7 +90,29 @@ export function isAsymmetricDrawPick(
 }
 
 /**
- * CORRECCIÓN 1 & 3 (VALIDADOR ESTRICTO DE FILTROS GLOBALES):
+ * Checks whether a pick's market category is enabled in profile.selectedMarkets.
+ * Handles composite/equivalent markets (e.g., DoubleChance is enabled if DoubleChance, 1X2, or AsianHandicap is active).
+ */
+export function isMarketEnabledInProfile(
+  pick: BetPick | string,
+  selectedMarkets?: SupportedMarketKey[]
+): boolean {
+  if (!Array.isArray(selectedMarkets) || selectedMarkets.length === 0) return true;
+
+  const marketKey = mapPickToSupportedMarket(pick);
+  if (selectedMarkets.includes(marketKey)) return true;
+
+  // Since VariablesAndFiltersTab groups 1X2 / DoubleChance / AsianHandicap (+0.5),
+  // allow DoubleChance (1X, X2, 12) and DNB when 1X2 or AsianHandicap is selected:
+  if (marketKey === 'DoubleChance' || marketKey === 'DNB') {
+    return selectedMarkets.includes('1X2') || selectedMarkets.includes('AsianHandicap');
+  }
+
+  return false;
+}
+
+/**
+ * VALIDADOR ESTRICTO DE FILTROS GLOBALES:
  * Verifica que una señal cumpla estrictamente con:
  * 1. Regla anti-empates asimétricos (ningún equipo > 60% prob de victoria cuando el pick es Empate)
  * 2. Cap de seguridad de Edge (<= +10.0% y no anómalo)
@@ -88,12 +144,7 @@ export function doesSignalPassGlobalFilters(
   if (!profile) return true;
 
   // 3. Mercados seleccionados (ej. solo Córners y Tarjetas)
-  const marketKey = mapPickToSupportedMarket(signal.pick);
-  if (
-    Array.isArray(profile.selectedMarkets) &&
-    profile.selectedMarkets.length > 0 &&
-    !profile.selectedMarkets.includes(marketKey)
-  ) {
+  if (!isMarketEnabledInProfile(signal.pick, profile.selectedMarkets)) {
     return false;
   }
 
@@ -158,12 +209,7 @@ export function doesEvaluatedRecordPassGlobalFilters(
   if (!profile) return true;
 
   // Mercados seleccionados
-  const marketKey = mapPickToSupportedMarket(rec.pick);
-  if (
-    Array.isArray(profile.selectedMarkets) &&
-    profile.selectedMarkets.length > 0 &&
-    !profile.selectedMarkets.includes(marketKey)
-  ) {
+  if (!isMarketEnabledInProfile(rec.pick, profile.selectedMarkets)) {
     return false;
   }
 
@@ -198,7 +244,9 @@ export function doesEvaluatedRecordPassGlobalFilters(
 }
 
 /**
- * Devuelve todas las señales de un partido que pasan los filtros globales, ordenadas según el criterio activo.
+ * Devuelve todas las señales de un partido que pasan los filtros globales,
+ * DEDUPLICADAS (ej. entre X2 y AH +0.5 Visitante solo queda el de mejor cuota)
+ * y ordenadas ESTRICTAMENTE de mayor a menor Edge real (o mayor a menor Probabilidad si el modo es PROBABILITY).
  */
 export function getFilteredMatchSignals(
   match: Match,
@@ -208,15 +256,18 @@ export function getFilteredMatchSignals(
     doesSignalPassGlobalFilters(sig, match, profile)
   );
 
+  // Deduplicar riesgos idénticos (ej. X2 vs AH +0.5 Visitante, 1 vs AH -0.5 Local) conservando la mejor cuota
+  const deduplicated = deduplicateCorrelatedSignals(valid);
+
   const objective = profile?.filterObjective || 'VALUE';
-  return [...valid].sort((a, b) => {
+  return [...deduplicated].sort((a, b) => {
     if (objective === 'PROBABILITY') {
       if (b.modelProb !== a.modelProb) return b.modelProb - a.modelProb;
       return b.edgePct - a.edgePct;
     }
-    if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
-    if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
-    return b.edgePct - a.edgePct;
+    // Punto 1 & 2: Ordenar ESTRICTAMENTE por el Edge real más alto de mayor a menor
+    if (b.edgePct !== a.edgePct) return b.edgePct - a.edgePct;
+    return b.bestOdds - a.bestOdds;
   });
 }
 

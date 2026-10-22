@@ -14,6 +14,7 @@ import {
 } from '../types/football';
 import { CornersModelProjection } from './cornersModel';
 import { CardsModelProjection } from './cardsModel';
+import { deduplicateCorrelatedSignals } from '../context/FilterContext';
 
 export const DEFAULT_BANKROLL: BankrollSettings = {
   totalBankroll: 1500000,
@@ -845,19 +846,19 @@ export function evaluateAllSignals(
     keyAbsenceImpactText: s.keyAbsenceImpactText ?? pred.keyAbsenceImpactText,
   }));
 
-  // Sort: Non-anomalous first, then double signal, then edgePct descending
-  // Signals with Edge > 10% are flagged as red-flag anomalies and pushed down
-  const sorted = [...enrichedSignals].sort((a, b) => {
-    // Anomalous edge (>10%) pushed to bottom
+  // 3. DEDUPLICACIÓN DE RIESGOS EQUIVALENTES (ej. X2 y AH +0.5 Visitante, 1 y AH -0.5 Local):
+  // Conserva únicamente el de mejor cuota (bestOdds)
+  const deduplicatedSignals = deduplicateCorrelatedSignals(enrichedSignals);
+
+  // 1. Ordenar ESTRICTAMENTE por el Edge real más alto (los no anómalos <=10% primero, luego mayor edgePct)
+  const sorted = [...deduplicatedSignals].sort((a, b) => {
     if (!a.isAnomalousEdge && b.isAnomalousEdge) return -1;
     if (a.isAnomalousEdge && !b.isAnomalousEdge) return 1;
-
-    if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
-    if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
-    return b.edgePct - a.edgePct;
+    if (b.edgePct !== a.edgePct) return b.edgePct - a.edgePct;
+    return b.bestOdds - a.bestOdds;
   });
 
-  // Choose the best valid non-anomalous signal strictly with edge <= 10.0%
+  // Choose the best valid non-anomalous signal strictly with the highest real Edge (<= 10.0%)
   const validSignals = sorted.filter((s) => !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= -5.0);
   const bestSignal = validSignals.length > 0 ? validSignals[0] : undefined;
 

@@ -23,6 +23,7 @@ import {
   useFilterContext,
 } from '../../context/FilterContext';
 import {
+  deduplicateEvaluatedMatches,
   formatActualResultDetail,
   formatMatchWinnerSummary,
   reconcileEvaluatedMatch,
@@ -47,12 +48,14 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
 
-  // Reconcile every record against its real match statistics and active global filters
+  // Reconcile every record against its real match statistics, active global filters, and deduplicate 1 pick per match
   const reconciledMatches = useMemo(
     () =>
-      evaluatedMatches
-        .map((m) => reconcileEvaluatedMatch(m, undefined, currency))
-        .filter((m) => doesEvaluatedRecordPassGlobalFilters(m, undefined, activeProfile)),
+      deduplicateEvaluatedMatches(
+        evaluatedMatches
+          .map((m) => reconcileEvaluatedMatch(m, undefined, currency, activeProfile))
+          .filter((m) => doesEvaluatedRecordPassGlobalFilters(m, undefined, activeProfile))
+      ),
     [evaluatedMatches, currency, activeProfile]
   );
 

@@ -557,7 +557,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                         <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                           {filterObjective === 'PROBABILITY' ? '🎯 Mayor Prob:' : '💎 Mejor Valor:'}
                         </span>
-                        <span className="font-bold text-slate-900 dark:text-white truncate">
+                        <span className="font-bold text-slate-900 dark:text-white break-words whitespace-normal leading-snug">
                           {topSignal.selectionName}
                         </span>
                         <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
@@ -590,6 +590,9 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                       </div>
                       <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                         Sharp Ref: <strong className="text-slate-700 dark:text-slate-300">{topSignal.bookmaker} @ {topSignal.bestOdds.toFixed(2)}</strong>
+                      </div>
+                      <div className="text-[10px] text-rose-600 dark:text-rose-400 leading-tight font-medium">
+                        ⚠️ Cuota de referencia internacional. Verificar cuota local (ej. Betplay). Si la cuota local es menor a <strong className="font-mono">@{topTl.fairOdds}</strong>, el valor desaparece.
                       </div>
                     </div>
                   ) : (
@@ -691,38 +694,42 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                               </div>
                             </div>
 
-                            {/* Middle Row: Selection Name & Edge/Probability */}
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0 pr-2">
-                                <div className="font-bold text-slate-900 dark:text-white truncate">
-                                  {sig.selectionName}
-                                </div>
-                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                  {sig.marketName} • Prob: {(sig.modelProb * 100).toFixed(0)}%
-                                </div>
+                            {/* Full-width Selection Name without truncation */}
+                            <div className="w-full">
+                              <div className="font-bold text-slate-900 dark:text-white break-words whitespace-normal leading-snug">
+                                {sig.selectionName}
                               </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {sig.marketName} • Prob: {(sig.modelProb * 100).toFixed(0)}%
+                              </div>
+                            </div>
 
-                              <div className="font-mono text-right shrink-0">
-                                <div
-                                  className={`font-bold ${
-                                    sigTl.status === 'APOSTAR'
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : sigTl.status === 'DUDOSO'
-                                      ? 'text-amber-600 dark:text-amber-400'
-                                      : 'text-rose-600 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {sig.edgePct >= 0 ? `+${sig.edgePct.toFixed(1)}%` : `${sig.edgePct.toFixed(1)}%`}
-                                </div>
-                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                  Stake:{' '}
-                                  <strong className="text-slate-800 dark:text-slate-200">
-                                    {sigTl.status === 'NO_APOSTAR' || sig.recommendedStake <= 0
-                                      ? '0.0 u (Sin monto)'
-                                      : formatCurrency(sig.recommendedStake)}
-                                  </strong>
-                                </div>
+                            {/* Edge & Stake Row */}
+                            <div className="flex items-center justify-between gap-2 font-mono pt-0.5">
+                              <div
+                                className={`font-bold ${
+                                  sigTl.status === 'APOSTAR'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : sigTl.status === 'DUDOSO'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                Edge: {sig.edgePct >= 0 ? `+${sig.edgePct.toFixed(1)}%` : `${sig.edgePct.toFixed(1)}%`}
                               </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                Stake:{' '}
+                                <strong className="text-slate-800 dark:text-slate-200">
+                                  {sigTl.status === 'NO_APOSTAR' || sig.recommendedStake <= 0
+                                    ? '0.0 u (Sin monto)'
+                                    : formatCurrency(sig.recommendedStake)}
+                                </strong>
+                              </div>
+                            </div>
+
+                            {/* International Odds Warning */}
+                            <div className="px-2 py-1 rounded bg-rose-500/10 border border-rose-500/20 text-[10px] text-rose-600 dark:text-rose-400 leading-tight font-medium">
+                              ⚠️ Cuota de referencia internacional. Verificar cuota local (ej. Betplay). Si la cuota local es menor a <strong className="font-mono">@{sigTl.fairOdds}</strong>, el valor desaparece.
                             </div>
 
                             {/* Footer Row: Sharp Ref */}

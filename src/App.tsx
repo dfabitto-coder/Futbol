@@ -296,6 +296,41 @@ export function App() {
     return profiles.find((p) => p.id === activeProfileId) || profiles[0] || DEFAULT_PROFILES[0];
   }, [profiles, activeProfileId]);
 
+  // Track dismissed match IDs and last reset timestamp so "Restablecer Historial" persists across reloads
+  const [dismissedMatchIds, setDismissedMatchIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_dismissed_match_ids');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [historyResetAt, setHistoryResetAt] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_history_reset_at');
+      return saved ? Number(saved) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const isRecordDismissedByReset = (
+    matchId: string | undefined,
+    matchName: string | undefined,
+    dateStr: string | undefined,
+    dismissedList: string[],
+    resetTimestamp: number
+  ): boolean => {
+    if (matchId && dismissedList.includes(matchId)) return true;
+    if (matchName && dismissedList.includes(matchName)) return true;
+    if (resetTimestamp > 0 && dateStr) {
+      const t = new Date(dateStr).getTime();
+      if (!isNaN(t) && t <= resetTimestamp) return true;
+    }
+    return false;
+  };
+
   // Evaluated matches memory (reconciled & filtered on load to guarantee status, currency scale & global filter compliance)
   const [evaluatedMatches, setEvaluatedMatches] = useState<EvaluatedMatch[]>(() => {
     try {
@@ -306,12 +341,20 @@ export function App() {
       const initialProfile =
         savedProfiles.find((p) => p.id === savedActiveId) || savedProfiles[0] || DEFAULT_PROFILES[0];
 
+      const savedDismissedRaw = localStorage.getItem('kvantbet_dismissed_match_ids');
+      const initialDismissed: string[] = savedDismissedRaw ? JSON.parse(savedDismissedRaw) : [];
+      const initialResetAt = Number(localStorage.getItem('kvantbet_history_reset_at') || 0);
+
       const saved = localStorage.getItem('kvantbet_evaluated_matches');
       if (!saved) return [];
       const parsed = JSON.parse(saved);
       if (!Array.isArray(parsed)) return [];
       return deduplicateEvaluatedMatches(
         parsed
+          .filter(
+            (rec: EvaluatedMatch) =>
+              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, initialDismissed, initialResetAt)
+          )
           .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr, initialProfile))
           .filter((rec: EvaluatedMatch) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, initialProfile))
       );
@@ -376,6 +419,9 @@ export function App() {
               setProfiles(cloudData.profiles);
             }
             if (cloudData.records && cloudData.records.length > 0) {
+              const savedDismissedRaw = localStorage.getItem('kvantbet_dismissed_match_ids');
+              const currentDismissed: string[] = savedDismissedRaw ? JSON.parse(savedDismissedRaw) : [];
+              const currentResetAt = Number(localStorage.getItem('kvantbet_history_reset_at') || 0);
               const cloudProfile =
                 (cloudData.profiles || profiles).find((p) => p.id === activeProfileId) ||
                 (cloudData.profiles || profiles)[0] ||
@@ -383,6 +429,16 @@ export function App() {
               setEvaluatedMatches(
                 deduplicateEvaluatedMatches(
                   cloudData.records
+                    .filter(
+                      (rec) =>
+                        !isRecordDismissedByReset(
+                          rec.matchId,
+                          rec.matchName,
+                          rec.date,
+                          currentDismissed,
+                          currentResetAt
+                        )
+                    )
                     .map((rec) =>
                       reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP', cloudProfile)
                     )
@@ -481,17 +537,38 @@ export function App() {
 
       setRawMatches(data);
 
+      // Read latest reset markers from state / localStorage so reset matches are never re-imported
+      const savedDismissedRaw = localStorage.getItem('kvantbet_dismissed_match_ids');
+      const currentDismissed: string[] = savedDismissedRaw ? JSON.parse(savedDismissedRaw) : dismissedMatchIds;
+      const currentResetAt = Number(localStorage.getItem('kvantbet_history_reset_at') || historyResetAt || 0);
+
       // Reconcile existing evaluated matches with real ESPN matchStats & filter strictly by global filters
       const matchById = new Map(data.map((m) => [m.id, m]));
       const validExisting = deduplicateEvaluatedMatches(
         evaluatedMatches
+          .filter(
+            (rec) =>
+              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, currentDismissed, currentResetAt)
+          )
           .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
           .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
       );
 
+      // Filter out any finished matches that were dismissed when the user reset their history
+      const eligibleForAutoEval = data.filter(
+        (m) =>
+          !isRecordDismissedByReset(
+            m.id,
+            `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+            m.date,
+            currentDismissed,
+            currentResetAt
+          )
+      );
+
       // AUTOMATIC EVALUATION & CALIBRATION (Punto 4: Mejor Valor Único y Deduplicado):
       const autoEval = evaluateFinishedMatchesAutomatically(
-        data,
+        eligibleForAutoEval,
         validExisting,
         weights,
         bankroll,
@@ -553,12 +630,27 @@ export function App() {
     setEvaluatedMatches((prev) => {
       const validPrev = deduplicateEvaluatedMatches(
         prev
+          .filter(
+            (rec) =>
+              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt)
+          )
           .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
           .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
       );
 
+      const eligibleMatches = matches.filter(
+        (m) =>
+          !isRecordDismissedByReset(
+            m.id,
+            `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+            m.date,
+            dismissedMatchIds,
+            historyResetAt
+          )
+      );
+
       const autoEval = evaluateFinishedMatchesAutomatically(
-        matches,
+        eligibleMatches,
         validPrev,
         weights,
         bankroll,
@@ -571,7 +663,7 @@ export function App() {
           : validPrev
       );
     });
-  }, [activeProfile, matches]);
+  }, [activeProfile, matches, dismissedMatchIds, historyResetAt]);
 
   // Positive EV signals pool for Monte Carlo simulations
   const allValueSignals = useMemo(() => {
@@ -617,10 +709,36 @@ export function App() {
   };
 
   const handleResetHistory = () => {
+    const nowTs = Date.now();
+    const idsToDismiss = new Set<string>(dismissedMatchIds);
+    evaluatedMatches.forEach((rec) => {
+      if (rec.matchId) idsToDismiss.add(rec.matchId);
+      if (rec.matchName) idsToDismiss.add(rec.matchName);
+    });
+    matches.forEach((m) => {
+      if (m.status === 'finished') {
+        idsToDismiss.add(m.id);
+        idsToDismiss.add(`${m.homeTeam.name} vs ${m.awayTeam.name}`);
+      }
+    });
+    rawMatches.forEach((m) => {
+      if (m.status === 'finished') {
+        idsToDismiss.add(m.id);
+        idsToDismiss.add(`${m.homeTeam.name} vs ${m.awayTeam.name}`);
+      }
+    });
+
+    const updatedDismissed = Array.from(idsToDismiss);
+    setDismissedMatchIds(updatedDismissed);
+    setHistoryResetAt(nowTs);
     setEvaluatedMatches([]);
+
     try {
-      localStorage.removeItem('kvantbet_evaluated_matches');
+      localStorage.setItem('kvantbet_evaluated_matches', '[]');
+      localStorage.setItem('kvantbet_dismissed_match_ids', JSON.stringify(updatedDismissed));
+      localStorage.setItem('kvantbet_history_reset_at', String(nowTs));
     } catch (e) {}
+
     if (currentUserEmail) {
       saveUserDataToFirestore(currentUserEmail, {
         bankroll,

@@ -353,28 +353,30 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                   </div>
 
                   {/* Inner Pick Box */}
-                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold truncate">
-                          {engineLabel}
-                        </div>
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
-                          {sig.selectionName}
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    {/* Full-width Market & Selection Name (Never truncated) */}
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold break-words">
+                        {engineLabel} • {sig.marketName}
+                      </div>
+                      <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white break-words whitespace-normal leading-snug mt-0.5">
+                        {sig.selectionName}
+                      </div>
+                    </div>
+
+                    {/* Metrics Row: Odds + Fair Odds, Edge/Prob, Stake */}
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-3 font-mono">
+                      <div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota Casa / Cuota Justa</div>
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex flex-wrap items-baseline gap-1.5">
+                          <span>@{sig.bestOdds.toFixed(2)}</span>
+                          <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                            (Cuota Justa: @{tl.fairOdds})
+                          </span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0 font-mono text-right">
-                        <div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota</div>
-                          <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 justify-end">
-                            <span>@{sig.bestOdds.toFixed(2)}</span>
-                            <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
-                              (Cuota Justa: @{tl.fairOdds})
-                            </span>
-                          </div>
-                        </div>
-
+                      <div className="flex items-center gap-3 ml-auto text-right">
                         <div>
                           <div className="text-[10px] text-slate-500 dark:text-slate-400">
                             {currentObjective === 'PROBABILITY' ? 'Prob.' : 'Edge'}
@@ -406,13 +408,18 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                     </div>
 
                     {/* Footer of the Pick: Sharp Ref */}
-                    <div className="pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    <div className="pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                       <span>
                         Sharp Ref: <strong className="text-slate-700 dark:text-slate-300">{sig.bookmaker} @ {sig.bestOdds.toFixed(2)}</strong>
                       </span>
                       <span>
                         Cuota Justa: @{tl.fairOdds}
                       </span>
+                    </div>
+
+                    {/* International Reference vs Local Bookmaker Margin Warning */}
+                    <div className="px-2.5 py-1.5 rounded-md bg-rose-500/10 border border-rose-500/20 text-[10px] text-rose-700 dark:text-rose-300 leading-snug font-medium">
+                      ⚠️ Cuota de referencia internacional. Verificar cuota local (ej. Betplay). Si la cuota local es menor a @{tl.fairOdds}, el valor desaparece.
                     </div>
                   </div>
 

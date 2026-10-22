@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { BankrollSettings, FilterObjective, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
-import { getFilteredMatchSignals, useFilterContext } from '../../context/FilterContext';
+import {
+  getDynamicTrafficLight,
+  getFilteredMatchSignals,
+  useFilterContext,
+} from '../../context/FilterContext';
 
 interface Top5TabProps {
   matches: Match[];
@@ -37,6 +41,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
   const { formatCurrency } = useCurrency();
   const filterCtx = useFilterContext();
   const activeProfile = filterCtx?.activeProfile || propProfile;
+  const globalMinEdge = filterCtx?.minEdge ?? activeProfile.minEdge ?? 2.5;
 
   const [selectedMarketCategory, setSelectedMarketCategory] = useState<string>('all');
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
@@ -273,6 +278,17 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
             const isExpanded = expandedIndex === idx;
 
+            const tl = filterCtx
+              ? filterCtx.getSignalTrafficLight(sig)
+              : getDynamicTrafficLight(sig.edgePct, sig.modelProb, globalMinEdge, sig.isAnomalousEdge);
+
+            const trafficBadgeClass =
+              tl.status === 'APOSTAR'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                : tl.status === 'DUDOSO'
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
+
             const engineLabel =
               sig.modelEngine === 'POISSON_CORNERS_10G'
                 ? '🚩 Poisson Córners (Últ. 10 ESPN)'
@@ -286,11 +302,19 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                 className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 hover:border-slate-300 dark:hover:border-slate-700 transition shadow-xs flex flex-col justify-between"
               >
                 <div className="space-y-3">
-                  {/* Card Top Bar */}
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] truncate">
-                      {match.leagueFlag} {match.leagueName}
-                    </span>
+                  {/* Card Top Bar with Traffic Light Button in Top-Left Corner */}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 flex items-center gap-1 ${trafficBadgeClass}`}
+                      >
+                        <span>{tl.dotEmoji}</span>
+                        <span>{tl.label}</span>
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] truncate">
+                        {match.leagueFlag} {match.leagueName}
+                      </span>
+                    </div>
                     <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 shrink-0">
                       <Clock className="w-3 h-3" />
                       <span>{dateStr} {timeStr}</span>
@@ -328,42 +352,67 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                     </div>
                   </div>
 
-                  {/* Inner Pick Box (Matches SettingsTab & VariablesAndFiltersTab inner inputs/boxes) */}
-                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold truncate">
-                        {engineLabel}
+                  {/* Inner Pick Box */}
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 font-bold truncate">
+                          {engineLabel}
+                        </div>
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                          {sig.selectionName}
+                        </div>
                       </div>
-                      <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
-                        {sig.selectionName}
+
+                      <div className="flex items-center gap-3 shrink-0 font-mono text-right">
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota</div>
+                          <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 justify-end">
+                            <span>@{sig.bestOdds.toFixed(2)}</span>
+                            <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                              (Cuota Justa: @{tl.fairOdds})
+                            </span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {currentObjective === 'PROBABILITY' ? 'Prob.' : 'Edge'}
+                          </div>
+                          <div
+                            className={`text-xs sm:text-sm font-bold ${
+                              tl.status === 'APOSTAR'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : tl.status === 'DUDOSO'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {currentObjective === 'PROBABILITY'
+                              ? `${(sig.modelProb * 100).toFixed(0)}%`
+                              : `${sig.edgePct >= 0 ? '+' : ''}${sig.edgePct.toFixed(1)}%`}
+                          </div>
+                        </div>
+
+                        <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">Stake</div>
+                          <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                            {tl.status === 'NO_APOSTAR' || sig.recommendedStake <= 0
+                              ? '0.0 u (Sin monto)'
+                              : formatCurrency(sig.recommendedStake)}
+                          </div>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0 font-mono text-right">
-                      <div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Cuota</div>
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                          @{sig.bestOdds.toFixed(2)}
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {currentObjective === 'PROBABILITY' ? 'Prob.' : 'Edge'}
-                        </div>
-                        <div className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                          {currentObjective === 'PROBABILITY'
-                            ? `${(sig.modelProb * 100).toFixed(0)}%`
-                            : `+${sig.edgePct.toFixed(1)}%`}
-                        </div>
-                      </div>
-
-                      <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">Stake</div>
-                        <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                          {formatCurrency(sig.recommendedStake)}
-                        </div>
-                      </div>
+                    {/* Footer of the Pick: Sharp Ref */}
+                    <div className="pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      <span>
+                        Sharp Ref: <strong className="text-slate-700 dark:text-slate-300">{sig.bookmaker} @ {sig.bestOdds.toFixed(2)}</strong>
+                      </span>
+                      <span>
+                        Cuota Justa: @{tl.fairOdds}
+                      </span>
                     </div>
                   </div>
 
@@ -400,12 +449,16 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
                   {isExpanded && (
                     <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] space-y-1.5 font-mono">
                       <div className="flex justify-between">
-                        <span className="text-slate-500">Casa de referencia:</span>
-                        <span className="font-bold text-slate-900 dark:text-white">{sig.bookmaker} (@{sig.bestOdds.toFixed(2)})</span>
+                        <span className="text-slate-500">Sharp Ref:</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{sig.bookmaker} @ {sig.bestOdds.toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">Fracción Kelly (1/4):</span>
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400">{(sig.kellyFraction * 100).toFixed(2)}% ({formatCurrency(sig.recommendedStake)})</span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          {tl.status === 'NO_APOSTAR' || sig.recommendedStake <= 0
+                            ? '0.0 u (Sin monto)'
+                            : `${(sig.kellyFraction * 100).toFixed(2)}% (${formatCurrency(sig.recommendedStake)})`}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">Marcador más probable (DC):</span>

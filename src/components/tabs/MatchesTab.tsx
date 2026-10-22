@@ -21,7 +21,10 @@ import { useCurrency } from '../../context/CurrencyContext';
 import {
   deduplicateCorrelatedSignals,
   doesSignalPassGlobalFilters,
+  getDynamicTrafficLight,
   getFilteredMatchSignals,
+  isAsymmetricDrawPick,
+  isMarketEnabledInProfile,
   useFilterContext,
 } from '../../context/FilterContext';
 
@@ -86,6 +89,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   const { formatCurrency } = useCurrency();
   const filterCtx = useFilterContext();
   const activeProfile = filterCtx?.activeProfile || propProfile;
+  const globalMinEdge = filterCtx?.minEdge ?? activeProfile?.minEdge ?? 2.5;
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'SCHEDULED' | 'FINISHED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -410,7 +414,53 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
               isCompatibleMultiEngineMarket(s.pick)
             );
 
+            // For expanded market breakdown: include all deduplicated signals of enabled markets & odds range
+            // so the user can inspect 🟢 APOSTAR, 🟡 DUDOSO, and 🔴 NO APOSTAR picks dynamically
+            const expandedMarketSignals = deduplicateCorrelatedSignals(
+              (m.prediction.allSignals || []).filter((s) => {
+                if (!isCompatibleMultiEngineMarket(s.pick)) return false;
+                if (isAsymmetricDrawPick(s.pick, m.prediction.homeProb, m.prediction.awayProb, s.selectionName)) {
+                  return false;
+                }
+                if (s.isAnomalousEdge || s.edgePct > 10.0) return false;
+                if (activeProfile && !isMarketEnabledInProfile(s.pick, activeProfile.selectedMarkets)) {
+                  return false;
+                }
+                if (activeProfile) {
+                  const minO = activeProfile.minOdds ?? 1.20;
+                  const maxO = activeProfile.maxOdds ?? 5.50;
+                  if (s.bestOdds < minO - 1e-6 || s.bestOdds > maxO + 1e-6) return false;
+                }
+                return true;
+              })
+            ).sort((a, b) => {
+              if (filterObjective === 'PROBABILITY') {
+                if (b.modelProb !== a.modelProb) return b.modelProb - a.modelProb;
+                return b.edgePct - a.edgePct;
+              }
+              if (b.edgePct !== a.edgePct) return b.edgePct - a.edgePct;
+              return b.bestOdds - a.bestOdds;
+            });
+
             const topSignal = sortedSignals[0];
+            const topTl = topSignal
+              ? filterCtx
+                ? filterCtx.getSignalTrafficLight(topSignal)
+                : getDynamicTrafficLight(
+                    topSignal.edgePct,
+                    topSignal.modelProb,
+                    globalMinEdge,
+                    topSignal.isAnomalousEdge
+                  )
+              : null;
+
+            const topBadgeClass = topTl
+              ? topTl.status === 'APOSTAR'
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                : topTl.status === 'DUDOSO'
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+              : '';
 
             return (
               <div
@@ -493,29 +543,54 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                   </div>
                 </div>
 
-                {/* Footer Row: Highlighted Signal & Expand Toggle (Same style as VariablesAndFiltersTab footer) */}
+                {/* Footer Row: Highlighted Signal with Traffic Light & Expand Toggle */}
                 <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  {topSignal ? (
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        {filterObjective === 'PROBABILITY' ? '🎯 Mayor Prob:' : '💎 Mejor Valor:'}
-                      </span>
-                      <span className="font-bold text-slate-900 dark:text-white truncate">
-                        {topSignal.selectionName}
-                      </span>
-                      <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                        @{topSignal.bestOdds.toFixed(2)}
-                      </span>
-                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                        {filterObjective === 'PROBABILITY'
-                          ? `${(topSignal.modelProb * 100).toFixed(0)}% prob`
-                          : `+${topSignal.edgePct.toFixed(1)}% edge`}
-                      </span>
-                      {topSignal.recommendedStake > 0 && (
-                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                          • Stake: <strong className="text-slate-800 dark:text-slate-200">{formatCurrency(topSignal.recommendedStake)}</strong>
+                  {topSignal && topTl ? (
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 flex items-center gap-1 ${topBadgeClass}`}
+                        >
+                          <span>{topTl.dotEmoji}</span>
+                          <span>{topTl.label}</span>
                         </span>
-                      )}
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {filterObjective === 'PROBABILITY' ? '🎯 Mayor Prob:' : '💎 Mejor Valor:'}
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white truncate">
+                          {topSignal.selectionName}
+                        </span>
+                        <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                          @{topSignal.bestOdds.toFixed(2)}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          (Cuota Justa: @{topTl.fairOdds})
+                        </span>
+                        <span
+                          className={`font-mono font-bold ${
+                            topTl.status === 'APOSTAR'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : topTl.status === 'DUDOSO'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {filterObjective === 'PROBABILITY'
+                            ? `${(topSignal.modelProb * 100).toFixed(0)}% prob`
+                            : `${topSignal.edgePct >= 0 ? '+' : ''}${topSignal.edgePct.toFixed(1)}% edge`}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          • Stake:{' '}
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            {topTl.status === 'NO_APOSTAR' || topSignal.recommendedStake <= 0
+                              ? '0.0 u (Sin monto)'
+                              : formatCurrency(topSignal.recommendedStake)}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        Sharp Ref: <strong className="text-slate-700 dark:text-slate-300">{topSignal.bookmaker} @ {topSignal.bestOdds.toFixed(2)}</strong>
+                      </div>
                     </div>
                   ) : (
                     <span className="text-[11px] text-slate-400">
@@ -528,7 +603,11 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                     onClick={() => setExpandedMatchId(isExpanded ? null : m.id)}
                     className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-[11px] font-medium flex items-center gap-1 transition cursor-pointer shrink-0"
                   >
-                    <span>{isExpanded ? 'Ocultar mercados' : `Ver mercados (${sortedSignals.length})`}</span>
+                    <span>
+                      {isExpanded
+                        ? 'Ocultar mercados'
+                        : `Ver mercados (${expandedMarketSignals.length})`}
+                    </span>
                     {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                   </button>
                 </div>
@@ -565,61 +644,95 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {sortedSignals.slice(0, 12).map((sig, sIdx) => {
-                        const isPrimaryProb = filterObjective === 'PROBABILITY' && sig.modelProb >= 0.60;
-                        const isAnomalous = sig.isAnomalousEdge || sig.edgePct > 10.0;
-                        const isPrimaryValue = filterObjective === 'VALUE' && sig.edgePct >= 3.5 && !isAnomalous;
+                      {expandedMarketSignals.slice(0, 14).map((sig, sIdx) => {
+                        const sigTl = filterCtx
+                          ? filterCtx.getSignalTrafficLight(sig)
+                          : getDynamicTrafficLight(
+                              sig.edgePct,
+                              sig.modelProb,
+                              globalMinEdge,
+                              sig.isAnomalousEdge
+                            );
+
+                        const sigBadgeClass =
+                          sigTl.status === 'APOSTAR'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                            : sigTl.status === 'DUDOSO'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
 
                         return (
                           <div
                             key={`${sig.pick}_${sIdx}`}
-                            className={`p-2.5 rounded-lg border flex items-center justify-between text-xs ${
-                              isAnomalous
-                                ? 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/50'
-                                : isPrimaryProb || isPrimaryValue
+                            className={`p-2.5 rounded-lg border space-y-1.5 text-xs ${
+                              sigTl.status === 'APOSTAR'
                                 ? 'bg-emerald-50/70 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/30'
+                                : sigTl.status === 'DUDOSO'
+                                ? 'bg-amber-50/60 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/30'
                                 : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
                             }`}
                           >
-                            <div className="min-w-0 pr-2">
-                              <div className="font-bold text-slate-900 dark:text-white truncate">
-                                {sig.selectionName}
-                              </div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {sig.marketName}
+                            {/* Top Row: Traffic Light Button in Top-Left Corner + Odds & Fair Odds */}
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 flex items-center gap-1 ${sigBadgeClass}`}
+                              >
+                                <span>{sigTl.dotEmoji}</span>
+                                <span>{sigTl.label}</span>
+                              </span>
+
+                              <div className="flex items-center gap-2 font-mono text-right shrink-0">
+                                <span className="text-slate-900 dark:text-white font-bold">
+                                  @{sig.bestOdds.toFixed(2)}
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  Cuota Justa: @{sigTl.fairOdds}
+                                </span>
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2.5 font-mono text-right shrink-0">
-                              <span className="text-slate-700 dark:text-slate-300 font-bold">
-                                @{sig.bestOdds.toFixed(2)}
-                              </span>
+                            {/* Middle Row: Selection Name & Edge/Probability */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 pr-2">
+                                <div className="font-bold text-slate-900 dark:text-white truncate">
+                                  {sig.selectionName}
+                                </div>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {sig.marketName} • Prob: {(sig.modelProb * 100).toFixed(0)}%
+                                </div>
+                              </div>
 
-                              {filterObjective === 'PROBABILITY' ? (
-                                <span
+                              <div className="font-mono text-right shrink-0">
+                                <div
                                   className={`font-bold ${
-                                    sig.modelProb >= 0.60
+                                    sigTl.status === 'APOSTAR'
                                       ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-slate-500'
+                                      : sigTl.status === 'DUDOSO'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-rose-600 dark:text-rose-400'
                                   }`}
                                 >
-                                  {(sig.modelProb * 100).toFixed(0)}%
-                                </span>
-                              ) : isAnomalous ? (
-                                <span className="text-rose-600 dark:text-rose-400 font-bold text-[10px]">
-                                  Cap &gt;10%
-                                </span>
-                              ) : (
-                                <span
-                                  className={
-                                    sig.edgePct > 0
-                                      ? 'text-emerald-600 dark:text-emerald-400 font-bold'
-                                      : 'text-slate-500'
-                                  }
-                                >
-                                  {sig.edgePct > 0 ? `+${sig.edgePct.toFixed(1)}%` : `${sig.edgePct.toFixed(1)}%`}
-                                </span>
-                              )}
+                                  {sig.edgePct >= 0 ? `+${sig.edgePct.toFixed(1)}%` : `${sig.edgePct.toFixed(1)}%`}
+                                </div>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  Stake:{' '}
+                                  <strong className="text-slate-800 dark:text-slate-200">
+                                    {sigTl.status === 'NO_APOSTAR' || sig.recommendedStake <= 0
+                                      ? '0.0 u (Sin monto)'
+                                      : formatCurrency(sig.recommendedStake)}
+                                  </strong>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Footer Row: Sharp Ref */}
+                            <div className="pt-1 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                              <span>
+                                Sharp Ref: <strong className="text-slate-700 dark:text-slate-300">{sig.bookmaker} @ {sig.bestOdds.toFixed(2)}</strong>
+                              </span>
+                              <span>
+                                Cuota Justa: @{sigTl.fairOdds}
+                              </span>
                             </div>
                           </div>
                         );

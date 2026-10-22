@@ -243,6 +243,56 @@ export function doesEvaluatedRecordPassGlobalFilters(
   return true;
 }
 
+export interface DynamicTrafficLightInfo {
+  status: 'APOSTAR' | 'DUDOSO' | 'NO_APOSTAR';
+  label: 'APOSTAR' | 'DUDOSO' | 'NO APOSTAR';
+  dotEmoji: '🟢' | '🟡' | '🔴';
+  fairOdds: string;
+}
+
+/**
+ * Calcula dinámicamente el estado del semáforo leyendo el `minEdge` del Estado Global de Filtros (FilterContext):
+ * 1. 🟢 VERDE "APOSTAR": Edge >= (minEdge + 1.5%)
+ * 2. 🟡 AMARILLO "DUDOSO": Edge >= minEdge y < (minEdge + 1.5%)
+ * 3. 🔴 ROJO "NO APOSTAR": Edge < minEdge (o si supera el cap de seguridad de +10%)
+ */
+export function getDynamicTrafficLight(
+  edgePct: number,
+  modelProb: number,
+  minEdge: number,
+  isAnomalousEdge?: boolean
+): DynamicTrafficLightInfo {
+  const safeProb = modelProb > 0.01 ? modelProb : 0.01;
+  const fairOdds = (1 / safeProb).toFixed(2);
+  const effectiveMinEdge = Number.isFinite(minEdge) ? minEdge : 2.5;
+  const greenThreshold = effectiveMinEdge + 1.5;
+
+  if (isAnomalousEdge || edgePct > 10.0 || edgePct < effectiveMinEdge - 1e-6) {
+    return {
+      status: 'NO_APOSTAR',
+      label: 'NO APOSTAR',
+      dotEmoji: '🔴',
+      fairOdds,
+    };
+  }
+
+  if (edgePct >= greenThreshold - 1e-6) {
+    return {
+      status: 'APOSTAR',
+      label: 'APOSTAR',
+      dotEmoji: '🟢',
+      fairOdds,
+    };
+  }
+
+  return {
+    status: 'DUDOSO',
+    label: 'DUDOSO',
+    dotEmoji: '🟡',
+    fairOdds,
+  };
+}
+
 /**
  * Devuelve todas las señales de un partido que pasan los filtros globales,
  * DEDUPLICADAS (ej. entre X2 y AH +0.5 Visitante solo queda el de mejor cuota)
@@ -273,12 +323,14 @@ export function getFilteredMatchSignals(
 
 interface FilterContextValue {
   activeProfile: SearchProfile;
+  minEdge: number;
   profiles: SearchProfile[];
   onSelectProfile: (profile: SearchProfile) => void;
   onSaveProfile: (profile: SearchProfile) => void;
   onDeleteProfile: (profileId: string) => void;
   doesSignalPassFilters: (signal: ValueEdgeSignal | undefined, match: Match) => boolean;
   getMatchFilteredSignals: (match: Match) => ValueEdgeSignal[];
+  getSignalTrafficLight: (signal: ValueEdgeSignal) => DynamicTrafficLightInfo;
 }
 
 const FilterContext = createContext<FilterContextValue | undefined>(undefined);
@@ -298,8 +350,11 @@ export const FilterProvider: React.FC<{
   onDeleteProfile,
   children,
 }) => {
+  const minEdge = activeProfile?.minEdge ?? 2.5;
+
   const value: FilterContextValue = {
     activeProfile,
+    minEdge,
     profiles,
     onSelectProfile,
     onSaveProfile,
@@ -308,6 +363,13 @@ export const FilterProvider: React.FC<{
       doesSignalPassGlobalFilters(signal, match, activeProfile),
     getMatchFilteredSignals: (match) =>
       getFilteredMatchSignals(match, activeProfile),
+    getSignalTrafficLight: (signal) =>
+      getDynamicTrafficLight(
+        signal.edgePct,
+        signal.modelProb,
+        minEdge,
+        signal.isAnomalousEdge
+      ),
   };
 
   return <FilterContext.Provider value={value}>{children}</FilterContext.Provider>;
@@ -316,3 +378,4 @@ export const FilterProvider: React.FC<{
 export function useFilterContext(): FilterContextValue | undefined {
   return useContext(FilterContext);
 }
+

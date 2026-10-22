@@ -29,6 +29,7 @@ interface SettingsTabProps {
   onSaveOddsApiKey: (key: string) => void;
   currentUserEmail?: string;
   onOpenFirebaseModal: () => void;
+  liveOddsMatchesCount?: number;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -38,6 +39,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onSaveOddsApiKey,
   currentUserEmail,
   onOpenFirebaseModal,
+  liveOddsMatchesCount = 0,
 }) => {
   const { currency, setCurrency, formatCurrency } = useCurrency();
   const [tempBankroll, setTempBankroll] = useState<BankrollSettings>({
@@ -47,7 +49,33 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [tempApiKey, setTempApiKey] = useState<string>(oddsApiKey);
   const [savedFeedback, setSavedFeedback] = useState<string>('');
   const [isTestingKey, setIsTestingKey] = useState<boolean>(false);
-  const [keyStatus, setKeyStatus] = useState<{ ok?: boolean; message?: string } | null>(null);
+  const [keyStatus, setKeyStatus] = useState<{ ok?: boolean; message?: string } | null>(
+    oddsApiKey?.trim()
+      ? {
+          ok: true,
+          message: `The Odds API activa (${oddsApiKey.trim().slice(0, 6)}••••) • ${
+            liveOddsMatchesCount > 0
+              ? `${liveOddsMatchesCount} partidos sincronizados con cuotas en vivo`
+              : 'Sincronizando cuotas en vivo...'
+          }.`,
+        }
+      : null
+  );
+
+  useEffect(() => {
+    setTempApiKey(oddsApiKey);
+  }, [oddsApiKey]);
+
+  useEffect(() => {
+    if (oddsApiKey?.trim()) {
+      setKeyStatus((prev) => ({
+        ok: true,
+        message: prev?.message?.includes('Peticiones restantes:')
+          ? `${prev.message.split(' • ')[0]} • ${liveOddsMatchesCount} partidos sincronizados con cuotas reales.`
+          : `The Odds API activa (${oddsApiKey.trim().slice(0, 6)}••••) • ${liveOddsMatchesCount} partidos sincronizados con cuotas reales.`,
+      }));
+    }
+  }, [oddsApiKey, liveOddsMatchesCount]);
 
   useEffect(() => {
     setTempBankroll((prev) => ({
@@ -84,28 +112,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       ...tempBankroll,
       currency,
     };
+    const trimmedKey = tempApiKey.trim();
     onSaveBankroll(updated);
-    onSaveOddsApiKey(tempApiKey);
-    setSavedFeedback('Ajustes guardados correctamente');
+    onSaveOddsApiKey(trimmedKey);
+    if (trimmedKey) {
+      setKeyStatus({
+        ok: true,
+        message: `Clave guardada (${trimmedKey.slice(0, 6)}••••) • Actualizando cuotas en vivo de The Odds API...`,
+      });
+    } else {
+      setKeyStatus(null);
+    }
+    setSavedFeedback('Ajustes guardados y cuotas actualizadas');
     setTimeout(() => setSavedFeedback(''), 2500);
   };
 
   const handleTestApiKey = async () => {
-    if (!tempApiKey.trim()) {
+    const trimmedKey = tempApiKey.trim();
+    if (!trimmedKey) {
       setKeyStatus({ ok: false, message: 'Introduce una clave antes de verificar.' });
       return;
     }
     setIsTestingKey(true);
     setKeyStatus(null);
     try {
-      const res = await fetch(`https://api.the-odds-api.com/v4/sports/?apiKey=${tempApiKey.trim()}`);
+      const res = await fetch(`https://api.the-odds-api.com/v4/sports/?apiKey=${encodeURIComponent(trimmedKey)}`);
       if (res.ok) {
         const remaining = res.headers.get('x-requests-remaining') || '500';
+        onSaveOddsApiKey(trimmedKey);
         setKeyStatus({
           ok: true,
-          message: `Conexión exitosa con The Odds API. Peticiones restantes: ${remaining}.`,
+          message: `Conexión exitosa con The Odds API (Peticiones restantes: ${remaining}) • Sincronizando cuotas reales...`,
         });
-        onSaveOddsApiKey(tempApiKey.trim());
       } else {
         setKeyStatus({
           ok: false,

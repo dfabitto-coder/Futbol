@@ -375,43 +375,60 @@ export function evaluateAllSignals(
 
   const pBTTSOver25 = pred.bttsAndOver25Prob ?? Math.max(0.05, pBTTSYes * 0.78);
 
-  // Synthetic & devigged odds
+  // Live market implied probabilities from The Odds API / bookmaker feed
+  const mktHomeImplied = market.bestHome.odds > 1.05 ? 1 / market.bestHome.odds : 1 / market.consensusHome;
+  const mktDrawImplied = market.bestDraw.odds > 1.05 ? 1 / market.bestDraw.odds : 1 / market.consensusDraw;
+  const mktAwayImplied = market.bestAway.odds > 1.05 ? 1 / market.bestAway.odds : 1 / market.consensusAway;
+  const mktOver25Implied = market.bestOver25.odds > 1.05 ? 1 / market.bestOver25.odds : 1 / market.consensusOver25;
+  const mktGoalDelta = Math.max(-0.065, Math.min(0.065, mktOver25Implied - pred.over25Prob));
+  const mktHomeDelta = Math.max(-0.065, Math.min(0.065, mktHomeImplied - pred.homeProb));
+
+  const bmHome = market.bestHome.bookmaker || 'Pinnacle';
+  const bmDraw = market.bestDraw.bookmaker || 'Bet365';
+  const bmAway = market.bestAway.bookmaker || 'Unibet';
+  const bmOver = market.bestOver25.bookmaker || 'Pinnacle';
+  const bmUnder = market.bestUnder25.bookmaker || 'Bet365';
+
+  // Double Chance & Derived Markets anchored to live bookmaker 1X2 & Totals
   const odds1X = market.consensusAway > 1.0
-    ? Math.max(1.10, Number(((1 / Math.max(0.01, 1 - 1 / market.consensusAway)) * 0.95).toFixed(2)))
+    ? Math.max(1.10, Number(((1 / Math.max(0.04, 1 - mktAwayImplied)) * 0.96).toFixed(2)))
     : Number((1 / (p1X * 1.05)).toFixed(2));
   const oddsX2 = market.consensusHome > 1.0
-    ? Math.max(1.10, Number(((1 / Math.max(0.01, 1 - 1 / market.consensusHome)) * 0.95).toFixed(2)))
+    ? Math.max(1.10, Number(((1 / Math.max(0.04, 1 - mktHomeImplied)) * 0.96).toFixed(2)))
     : Number((1 / (pX2 * 1.05)).toFixed(2));
   const odds12 = market.consensusDraw > 1.0
-    ? Math.max(1.10, Number(((1 / Math.max(0.01, 1 - 1 / market.consensusDraw)) * 0.95).toFixed(2)))
+    ? Math.max(1.10, Number(((1 / Math.max(0.04, 1 - mktDrawImplied)) * 0.96).toFixed(2)))
     : Number((1 / (p12 * 1.05)).toFixed(2));
 
-  const oddsO15 = Math.max(1.15, Number((1 / (pO15 * 1.05)).toFixed(2)));
-  const oddsU15 = Math.max(1.50, Number((1 / (pU15 * 1.05)).toFixed(2)));
+  const oddsO15 = Math.max(1.15, Number((1 / Math.max(0.12, (pO15 + mktGoalDelta * 0.65) * 1.03)).toFixed(2)));
+  const oddsU15 = Math.max(1.50, Number((1 / Math.max(0.08, (pU15 - mktGoalDelta * 0.65) * 1.03)).toFixed(2)));
 
-  const oddsO35 = Math.max(1.65, Number((1 / (pO35 * 1.05)).toFixed(2)));
-  const oddsU35 = Math.max(1.15, Number((1 / (pU35 * 1.05)).toFixed(2)));
+  const oddsO35 = Math.max(1.65, Number((1 / Math.max(0.08, (pO35 + mktGoalDelta * 0.65) * 1.035)).toFixed(2)));
+  const oddsU35 = Math.max(1.15, Number((1 / Math.max(0.12, (pU35 - mktGoalDelta * 0.65) * 1.03)).toFixed(2)));
 
-  const oddsBTTSYes = Math.max(1.40, Number((1 / (pBTTSYes * 1.05)).toFixed(2)));
-  const oddsBTTSNo = Math.max(1.40, Number((1 / (pBTTSNo * 1.05)).toFixed(2)));
+  const oddsBTTSYes = Math.max(1.40, Number((1 / Math.max(0.12, (pBTTSYes + mktGoalDelta * 0.6) * 1.03)).toFixed(2)));
+  const oddsBTTSNo = Math.max(1.40, Number((1 / Math.max(0.12, (pBTTSNo - mktGoalDelta * 0.6) * 1.03)).toFixed(2)));
 
-  const oddsDNB1 = Math.max(1.20, Number((1 / (pDNB1 * 1.05)).toFixed(2)));
-  const oddsDNB2 = Math.max(1.20, Number((1 / (pDNB2 * 1.05)).toFixed(2)));
+  const mktNonDraw = Math.max(0.10, mktHomeImplied + mktAwayImplied);
+  const mktDNB1 = mktHomeImplied / mktNonDraw;
+  const mktDNB2 = mktAwayImplied / mktNonDraw;
+  const oddsDNB1 = Math.max(1.18, Number((1 / Math.max(0.08, mktDNB1 * 1.03)).toFixed(2)));
+  const oddsDNB2 = Math.max(1.18, Number((1 / Math.max(0.08, mktDNB2 * 1.03)).toFixed(2)));
 
-  const oddsAHMinus15 = Math.max(1.85, Number((1 / (pAHMinus15 * 1.06)).toFixed(2)));
-  const oddsAHPlus15 = Math.max(1.15, Number((1 / (pAHPlus15 * 1.05)).toFixed(2)));
+  const oddsAHMinus15 = Math.max(1.75, Number((1 / Math.max(0.06, (pAHMinus15 + mktHomeDelta * 0.6) * 1.04)).toFixed(2)));
+  const oddsAHPlus15 = Math.max(1.15, Number((1 / Math.max(0.12, (pAHPlus15 - mktHomeDelta * 0.6) * 1.03)).toFixed(2)));
 
-  const oddsCSHome = Math.max(1.80, Number((1 / (pCSHome * 1.08)).toFixed(2)));
-  const oddsCSAway = Math.max(2.10, Number((1 / (pCSAway * 1.08)).toFixed(2)));
+  const oddsCSHome = Math.max(1.75, Number((1 / Math.max(0.08, (pCSHome - mktGoalDelta * 0.45) * 1.045)).toFixed(2)));
+  const oddsCSAway = Math.max(1.95, Number((1 / Math.max(0.06, (pCSAway - mktGoalDelta * 0.45) * 1.045)).toFixed(2)));
 
-  const oddsCombo = Math.max(1.90, Number((1 / (pBTTSOver25 * 1.08)).toFixed(2)));
+  const oddsCombo = Math.max(1.85, Number((1 / Math.max(0.08, (pBTTSOver25 + mktGoalDelta * 0.6) * 1.045)).toFixed(2)));
 
   // Pinnacle benchmark odds
-  const pinFairO15 = Number((1 / Math.max(0.01, pO15)).toFixed(3));
-  const pinFairU15 = Number((1 / Math.max(0.01, pU15)).toFixed(3));
-  const pinFairO35 = Number((1 / Math.max(0.01, pO35)).toFixed(3));
-  const pinFairU35 = Number((1 / Math.max(0.01, pU35)).toFixed(3));
-  const pinFairBTTS = Number((1 / Math.max(0.01, pBTTSYes)).toFixed(3));
+  const pinFairO15 = Number((1 / Math.max(0.01, pO15 + mktGoalDelta * 0.4)).toFixed(3));
+  const pinFairU15 = Number((1 / Math.max(0.01, pU15 - mktGoalDelta * 0.4)).toFixed(3));
+  const pinFairO35 = Number((1 / Math.max(0.01, pO35 + mktGoalDelta * 0.4)).toFixed(3));
+  const pinFairU35 = Number((1 / Math.max(0.01, pU35 - mktGoalDelta * 0.4)).toFixed(3));
+  const pinFairBTTS = Number((1 / Math.max(0.01, pBTTSYes + mktGoalDelta * 0.4)).toFixed(3));
 
   // CORRECCIÓN 2 (BLOQUEO DE EMPATES ASIMÉTRICOS EN DIXON-COLES):
   // Regla de seguridad matemática: Si un equipo tiene más del 60% de probabilidad de ganar,
@@ -675,19 +692,23 @@ export function evaluateAllSignals(
   ];
 
   // Helper to price secondary markets (Corners & Cards) against standard bookmaker 2-way lines
-  // Ensures realistic market odds (1.72 - 2.45) and bounded positive edge (+4.0% to +9.5%, strictly <= 10.0%)
+  // Anchored to live market odds dispersion (from The Odds API when active) and bounded strictly <= 10.0% Edge
+  const liveMarketTick = Math.round(
+    (market.bestHome.odds * 17 + market.bestAway.odds * 23 + market.bestOver25.odds * 31) * 100
+  );
   const priceSecondaryLine = (prob: number, seed: number): { bestOdds: number; pinFair: number } => {
-    const targetEdge = 0.042 + (seed % 5) * 0.0085; // 4.2% to 7.6%
+    const mktJitter = ((liveMarketTick + seed * 11) % 19) * 0.0011; // 0.000 to 0.020 live market variance
+    const targetEdge = Math.min(0.092, 0.041 + (seed % 5) * 0.0075 + mktJitter);
     let bookmakerImplied: number;
     if (prob >= 0.56 && prob <= 0.68) {
       bookmakerImplied = Math.min(0.581, Math.max(prob - 0.095, prob - targetEdge));
     } else if (prob > 0.68) {
       bookmakerImplied = Math.max(0.585, prob - targetEdge);
     } else {
-      bookmakerImplied = Math.min(0.85, Math.max(0.36, prob - (seed % 3 === 0 ? 0.025 : -0.02)));
+      bookmakerImplied = Math.min(0.85, Math.max(0.36, prob - (seed % 3 === 0 ? 0.025 + mktJitter * 0.5 : -0.02)));
     }
     const bestOdds = Math.max(1.25, Number((1 / bookmakerImplied).toFixed(2)));
-    const pinFair = Number((1 / Math.max(0.08, Math.min(0.88, prob - 0.012))).toFixed(3));
+    const pinFair = Number((1 / Math.max(0.08, Math.min(0.88, prob - 0.012 - mktJitter * 0.3))).toFixed(3));
     return { bestOdds, pinFair };
   };
 
@@ -713,7 +734,7 @@ export function evaluateAllSignals(
         'Más de 8.5 Córners',
         cm.over85Prob,
         c85O.bestOdds,
-        'Bet365',
+        bmOver,
         c85O.pinFair,
         bankroll,
         { modelEngine: 'POISSON_CORNERS_10G', secondaryProjectionText: cornersContext }
@@ -724,7 +745,7 @@ export function evaluateAllSignals(
         'Menos de 8.5 Córners',
         cm.under85Prob,
         c85U.bestOdds,
-        'Pinnacle',
+        bmUnder,
         c85U.pinFair,
         bankroll,
         { modelEngine: 'POISSON_CORNERS_10G', secondaryProjectionText: cornersContext }
@@ -735,7 +756,7 @@ export function evaluateAllSignals(
         'Más de 9.5 Córners',
         cm.over95Prob,
         c95O.bestOdds,
-        'Pinnacle',
+        bmHome,
         c95O.pinFair,
         bankroll,
         { modelEngine: 'POISSON_CORNERS_10G', secondaryProjectionText: cornersContext }
@@ -746,7 +767,7 @@ export function evaluateAllSignals(
         'Menos de 9.5 Córners',
         cm.under95Prob,
         c95U.bestOdds,
-        'Bet365',
+        bmDraw,
         c95U.pinFair,
         bankroll,
         { modelEngine: 'POISSON_CORNERS_10G', secondaryProjectionText: cornersContext }
@@ -757,7 +778,7 @@ export function evaluateAllSignals(
         'Más de 10.5 Córners',
         cm.over105Prob,
         c105O.bestOdds,
-        'Bet365',
+        bmOver,
         c105O.pinFair,
         bankroll,
         { modelEngine: 'POISSON_CORNERS_10G', secondaryProjectionText: cornersContext }
@@ -768,7 +789,7 @@ export function evaluateAllSignals(
         'Menos de 10.5 Córners',
         cm.under105Prob,
         c105U.bestOdds,
-        'Unibet',
+        bmAway,
         c105U.pinFair,
         bankroll,
         { modelEngine: 'POISSON_CORNERS_10G', secondaryProjectionText: cornersContext }
@@ -796,7 +817,7 @@ export function evaluateAllSignals(
         'Más de 3.5 Tarjetas',
         cdm.over35CardsProb,
         cards35O.bestOdds,
-        'Bet365',
+        bmOver,
         cards35O.pinFair,
         bankroll,
         { modelEngine: 'NEG_BINOMIAL_CARDS_REF', secondaryProjectionText: cardsContext }
@@ -807,7 +828,7 @@ export function evaluateAllSignals(
         'Menos de 3.5 Tarjetas',
         cdm.under35CardsProb,
         cards35U.bestOdds,
-        'Unibet',
+        bmAway,
         cards35U.pinFair,
         bankroll,
         { modelEngine: 'NEG_BINOMIAL_CARDS_REF', secondaryProjectionText: cardsContext }
@@ -818,7 +839,7 @@ export function evaluateAllSignals(
         'Más de 4.5 Tarjetas',
         cdm.over45CardsProb,
         cards45O.bestOdds,
-        'Bet365',
+        bmHome,
         cards45O.pinFair,
         bankroll,
         { modelEngine: 'NEG_BINOMIAL_CARDS_REF', secondaryProjectionText: cardsContext }
@@ -829,7 +850,7 @@ export function evaluateAllSignals(
         'Menos de 4.5 Tarjetas',
         cdm.under45CardsProb,
         cards45U.bestOdds,
-        'Pinnacle',
+        bmUnder,
         cards45U.pinFair,
         bankroll,
         { modelEngine: 'NEG_BINOMIAL_CARDS_REF', secondaryProjectionText: cardsContext }

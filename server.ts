@@ -309,22 +309,149 @@ function generateBenchmarkOdds(homeName: string, awayName: string, homeElo: numb
   ];
 }
 
+function normalizeTeamForOddsMatchServer(name: string): { full: string; tokens: string[] } {
+  let clean = (name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’.&-]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const aliasMap: Record<string, string> = {
+    'internazionale': 'inter milan',
+    'fc internazionale': 'inter milan',
+    'inter': 'inter milan',
+    'athletic club': 'athletic bilbao',
+    'wolverhampton wanderers': 'wolves',
+    'wolverhampton': 'wolves',
+    'brighton and hove albion': 'brighton',
+    'brighton hove albion': 'brighton',
+    'tottenham hotspur': 'tottenham',
+    'nottingham forest': 'nottm forest',
+    'paris saint germain': 'psg',
+    'borussia monchengladbach': 'monchengladbach',
+    'bayer 04 leverkusen': 'leverkusen',
+    'bayer leverkusen': 'leverkusen',
+    'celta vigo': 'celta',
+    'rc celta': 'celta',
+    'celta de vigo': 'celta',
+    'deportivo alaves': 'alaves',
+    'nec nijmegen': 'nec',
+    'n e c': 'nec',
+    'fc groningen': 'groningen',
+    'sporting cp': 'sporting lisbon',
+    'independiente medellin': 'medellin',
+    'dim': 'medellin',
+    'atletico nacional': 'nacional',
+    'america de cali': 'america cali',
+    'deportivo cali': 'cali',
+    'independiente santa fe': 'santa fe',
+    'atletico junior': 'junior',
+    'junior barranquilla': 'junior',
+  };
+
+  if (aliasMap[clean]) {
+    clean = aliasMap[clean];
+  }
+
+  const stopWords = new Set([
+    'fc', 'cf', 'sc', 'ac', 'cd', 'ud', 'rc', 'rcd', 'sv', 'bv', 'fk', 'sk', 'nk',
+    'club', 'deportivo', 'atletico', 'real', 'sporting', 'de', 'del', 'la', 'el',
+    'los', 'las', '04', '05', '1899', '1909', 'calcio', 'balompie', 'wanderers',
+    'hotspur', 'albion', 'hove'
+  ]);
+
+  const rawTokens = clean.split(' ').filter(Boolean);
+  const filteredTokens = rawTokens.filter((t) => !stopWords.has(t) && t.length >= 2);
+  const tokens = filteredTokens.length > 0 ? filteredTokens : rawTokens;
+
+  return {
+    full: tokens.join(' '),
+    tokens,
+  };
+}
+
+function doTeamNamesMatchServer(espnName: string, oddsName: string): boolean {
+  if (!espnName || !oddsName) return false;
+  const a = normalizeTeamForOddsMatchServer(espnName);
+  const b = normalizeTeamForOddsMatchServer(oddsName);
+  if (!a.full || !b.full) return false;
+
+  if (a.full === b.full || a.full.includes(b.full) || b.full.includes(a.full)) {
+    return true;
+  }
+
+  for (const ta of a.tokens) {
+    for (const tb of b.tokens) {
+      if (ta === tb && ta.length >= 3) return true;
+      if (ta.length >= 4 && tb.length >= 4 && (ta.includes(tb) || tb.includes(ta))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findMatchingOddsEventServer(
+  homeName: string,
+  awayName: string,
+  eventDate: string | undefined,
+  oddsApiList: any[]
+): any | undefined {
+  if (!Array.isArray(oddsApiList) || oddsApiList.length === 0) return undefined;
+
+  const exactBoth = oddsApiList.find(
+    (om: any) =>
+      doTeamNamesMatchServer(homeName, om.home_team || '') &&
+      doTeamNamesMatchServer(awayName, om.away_team || '')
+  );
+  if (exactBoth) return exactBoth;
+
+  const evTime = eventDate ? new Date(eventDate).getTime() : NaN;
+  if (!isNaN(evTime)) {
+    const byTimeAndOneTeam = oddsApiList.find((om: any) => {
+      const omTime = om.commence_time ? new Date(om.commence_time).getTime() : NaN;
+      if (isNaN(omTime)) return false;
+      const diffHours = Math.abs(evTime - omTime) / (1000 * 60 * 60);
+      if (diffHours > 18) return false;
+      const homeMatches = doTeamNamesMatchServer(homeName, om.home_team || '');
+      const awayMatches = doTeamNamesMatchServer(awayName, om.away_team || '');
+      return homeMatches || awayMatches;
+    });
+    if (byTimeAndOneTeam) return byTimeAndOneTeam;
+  }
+
+  return undefined;
+}
+
 // Fetch The Odds API data if key is available
-async function fetchOddsApiData(sportKey: string, apiKey: string): Promise<any[]> {
-  const cacheKey = `odds_api_${sportKey}`;
-  const cached = getCached<any[]>(cacheKey);
-  if (cached) return cached;
+async function fetchOddsApiData(sportKey: string, apiKey: string, forceRefresh: boolean = false): Promise<any[]> {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey || !sportKey) return [];
+
+  const cacheKey = `odds_api_${sportKey}_${cleanKey.slice(0, 8)}`;
+  if (!forceRefresh) {
+    const cached = getCached<any[]>(cacheKey);
+    if (cached && cached.length > 0) return cached;
+  }
 
   try {
-    const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${apiKey}&regions=eu,us&markets=h2h,totals&bookmakers=pinnacle,bet365,draftkings,fanduel,onexbet,betmgm,unibet_eu`;
+    const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(
+      cleanKey
+    )}&regions=eu,uk,us&markets=h2h,totals&oddsFormat=decimal`;
     const res = await fetch(url);
     if (!res.ok) {
       console.warn(`The Odds API returned ${res.status} for ${sportKey}`);
       return [];
     }
     const data = await res.json();
-    setCached(cacheKey, data);
-    return data;
+    if (Array.isArray(data) && data.length > 0) {
+      setCached(cacheKey, data);
+      return data;
+    }
+    return [];
   } catch (err) {
     console.error('Error fetching from The Odds API:', err);
     return [];
@@ -590,36 +717,44 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
   // Check if The Odds API match exists
   let oddsList: any[] = [];
   if (oddsApiList && oddsApiList.length > 0) {
-    const matched = oddsApiList.find((om: any) => {
-      const h = om.home_team?.toLowerCase() || '';
-      const a = om.away_team?.toLowerCase() || '';
-      return (
-        (h.includes(homeName.toLowerCase()) || homeName.toLowerCase().includes(h)) &&
-        (a.includes(awayName.toLowerCase()) || awayName.toLowerCase().includes(a))
-      );
-    });
+    const matched = findMatchingOddsEventServer(homeName, awayName, event.date, oddsApiList);
 
     if (matched?.bookmakers?.length > 0) {
       matched.bookmakers.forEach((bm: any) => {
         const h2h = bm.markets?.find((m: any) => m.key === 'h2h');
         const totals = bm.markets?.find((m: any) => m.key === 'totals');
 
-        const hOutcome = h2h?.outcomes?.find((o: any) => o.name === matched.home_team);
-        const aOutcome = h2h?.outcomes?.find((o: any) => o.name === matched.away_team);
-        const dOutcome = h2h?.outcomes?.find((o: any) => o.name.toLowerCase() === 'draw');
+        const outcomes = h2h?.outcomes || [];
+        const hOutcome =
+          outcomes.find((o: any) => o.name === matched.home_team) ||
+          outcomes.find((o: any) => doTeamNamesMatchServer(matched.home_team || '', o.name || ''));
+        const aOutcome =
+          outcomes.find((o: any) => o.name === matched.away_team) ||
+          outcomes.find((o: any) => doTeamNamesMatchServer(matched.away_team || '', o.name || ''));
+        const dOutcome = outcomes.find(
+          (o: any) =>
+            String(o.name || '').toLowerCase() === 'draw' ||
+            String(o.name || '').toLowerCase() === 'empate'
+        );
 
-        const oOutcome = totals?.outcomes?.find((o: any) => o.name.toLowerCase() === 'over');
-        const uOutcome = totals?.outcomes?.find((o: any) => o.name.toLowerCase() === 'under');
+        const totalOutcomes = totals?.outcomes || [];
+        const oOutcome =
+          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over' && Number(o.point) === 2.5) ||
+          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over');
+        const uOutcome =
+          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under' && Number(o.point) === 2.5) ||
+          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under');
 
-        if (hOutcome && aOutcome) {
+        if (hOutcome && aOutcome && Number(hOutcome.price) > 1.0 && Number(aOutcome.price) > 1.0) {
           oddsList.push({
-            bookmaker: bm.title,
-            home: hOutcome.price,
-            draw: dOutcome ? dOutcome.price : 3.4,
-            away: aOutcome.price,
-            over25: oOutcome?.price || 1.9,
-            under25: uOutcome?.price || 1.9,
-            lastUpdated: bm.last_update,
+            bookmaker: bm.title || bm.key || 'Bookmaker',
+            home: Number(hOutcome.price),
+            draw: dOutcome && Number(dOutcome.price) > 1.0 ? Number(dOutcome.price) : 3.4,
+            away: Number(aOutcome.price),
+            over25: oOutcome && Number(oOutcome.price) > 1.0 ? Number(oOutcome.price) : 1.9,
+            under25: uOutcome && Number(uOutcome.price) > 1.0 ? Number(uOutcome.price) : 1.9,
+            lastUpdated: bm.last_update || new Date().toISOString(),
+            isLiveOddsApi: true,
           });
         }
       });
@@ -829,9 +964,10 @@ app.get('/api/matches', async (req, res) => {
   try {
     const leagueFilter = (req.query.league as string) || 'all';
     const forceRefresh = req.query.refresh === 'true';
-    const clientOddsKey = (req.headers['x-odds-api-key'] as string) || process.env.ODDS_API_KEY || '';
+    const clientOddsKey = ((req.headers['x-odds-api-key'] as string) || process.env.ODDS_API_KEY || '').trim();
 
-    const cacheKey = `matches_v11_${leagueFilter}_${clientOddsKey ? 'odds' : 'std'}`;
+    const keyTag = clientOddsKey ? `odds_${clientOddsKey.slice(0, 8)}` : 'std';
+    const cacheKey = `matches_v12_${leagueFilter}_${keyTag}`;
     if (!forceRefresh) {
       const cached = getCached<any[]>(cacheKey);
       if (cached) {
@@ -846,22 +982,25 @@ app.get('/api/matches', async (req, res) => {
     const allMatches: any[] = [];
     const seenEventIds = new Set<string>();
 
-    // Fetch in parallel for all requested leagues
+    // Step 1: Fetch ESPN standings & scoreboards in parallel
+    const espnLeagueBundles: Array<{
+      league: any;
+      standings: Record<string, any>;
+      activeEvents: any[];
+    }> = [];
+
     await Promise.all(
       leaguesToFetch.map(async (league) => {
         try {
           const espnSlug = league.id === 'copa.libertadores' ? 'conmebol.libertadores' : league.id;
-          // 1. Fetch standings
           const standings = await fetchLeagueStandings(espnSlug);
 
-          // 2. Fetch primary scoreboard
           const sbRes = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard`);
           if (!sbRes.ok) return;
           const sbData = await sbRes.json();
 
           const rawEvents: any[] = [...(sbData.events || [])];
 
-          // Query +1 and +2 days from the scoreboard's active reference date when upcoming matches are scarce
           const countUpcoming = (evs: any[]) =>
             evs.filter((ev: any) => !isEspnEventFinishedServer(ev) && !isEspnEventLiveServer(ev)).length;
 
@@ -893,40 +1032,65 @@ app.get('/api/matches', async (req, res) => {
             }
           }
 
-          // Include live, upcoming scheduled, and active matchday finished events
           const activeEvents = rawEvents.filter((ev: any) => {
             const isScheduledUpcoming = !isEspnEventFinishedServer(ev) && !isEspnEventLiveServer(ev);
             return isEspnEventLiveServer(ev) || isScheduledUpcoming || isMatchTodayServer(ev.date);
           });
 
-          // Fetch Odds API if key available
-          let oddsApiMatches: any[] = [];
-          if (clientOddsKey && league.oddsKey) {
-            oddsApiMatches = await fetchOddsApiData(league.oddsKey, clientOddsKey);
-          }
-
-          // Transform and validate events
-          for (const ev of activeEvents) {
-            if (!ev?.id || seenEventIds.has(String(ev.id))) continue;
-            const competitors = ev.competitions?.[0]?.competitors || [];
-            const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
-            const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
-            const homeName = homeComp?.team?.displayName || homeComp?.team?.name || '';
-            const awayName = awayComp?.team?.displayName || awayComp?.team?.name || '';
-
-            if (!isValidMatchForCompetitionServer(homeName, awayName, league.id)) {
-              continue;
-            }
-
-            seenEventIds.add(String(ev.id));
-            const transformed = transformEspnEvent(ev, league, standings, oddsApiMatches);
-            allMatches.push(transformed);
+          if (activeEvents.length > 0) {
+            espnLeagueBundles.push({ league, standings, activeEvents });
           }
         } catch (err) {
           console.error(`Error processing league ${league.id}:`, err);
         }
       })
     );
+
+    // Step 2: Fetch The Odds API in throttled batches of 3 only for leagues with upcoming/live events
+    const oddsByLeagueId = new Map<string, any[]>();
+    if (clientOddsKey) {
+      const bundlesNeedingOdds = espnLeagueBundles.filter(
+        (b) =>
+          b.league.oddsKey &&
+          b.activeEvents.some((ev: any) => !isEspnEventFinishedServer(ev))
+      );
+
+      const batchSize = 3;
+      for (let i = 0; i < bundlesNeedingOdds.length; i += batchSize) {
+        const batch = bundlesNeedingOdds.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (b) => {
+            const oddsList = await fetchOddsApiData(b.league.oddsKey, clientOddsKey, forceRefresh);
+            if (oddsList.length > 0) {
+              oddsByLeagueId.set(b.league.id, oddsList);
+            }
+          })
+        );
+      }
+    }
+
+    // Step 3: Transform and merge ESPN events with live bookmaker odds
+    for (const bundle of espnLeagueBundles) {
+      const { league, standings, activeEvents } = bundle;
+      const oddsApiMatches = oddsByLeagueId.get(league.id) || [];
+
+      for (const ev of activeEvents) {
+        if (!ev?.id || seenEventIds.has(String(ev.id))) continue;
+        const competitors = ev.competitions?.[0]?.competitors || [];
+        const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
+        const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
+        const homeName = homeComp?.team?.displayName || homeComp?.team?.name || '';
+        const awayName = awayComp?.team?.displayName || awayComp?.team?.name || '';
+
+        if (!isValidMatchForCompetitionServer(homeName, awayName, league.id)) {
+          continue;
+        }
+
+        seenEventIds.add(String(ev.id));
+        const transformed = transformEspnEvent(ev, league, standings, oddsApiMatches);
+        allMatches.push(transformed);
+      }
+    }
 
     // Sort matches: live first, then scheduled by date ascending, then finished
     allMatches.sort((a, b) => {

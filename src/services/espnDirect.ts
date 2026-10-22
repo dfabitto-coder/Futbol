@@ -688,12 +688,285 @@ export function isValidMatchForCompetition(
 }
 
 /**
+ * Normalizes team names (stripping accents, punctuation, club affixes, and mapping common aliases)
+ * so ESPN team names reliably match The Odds API team names across all 17 leagues.
+ */
+export function normalizeTeamForOddsMatch(name: string): { full: string; tokens: string[] } {
+  let clean = (name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’.&-]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const aliasMap: Record<string, string> = {
+    'internazionale': 'inter milan',
+    'fc internazionale': 'inter milan',
+    'inter': 'inter milan',
+    'athletic club': 'athletic bilbao',
+    'wolverhampton wanderers': 'wolves',
+    'wolverhampton': 'wolves',
+    'brighton and hove albion': 'brighton',
+    'brighton hove albion': 'brighton',
+    'tottenham hotspur': 'tottenham',
+    'nottingham forest': 'nottm forest',
+    'paris saint germain': 'psg',
+    'borussia monchengladbach': 'monchengladbach',
+    'bayer 04 leverkusen': 'leverkusen',
+    'bayer leverkusen': 'leverkusen',
+    'celta vigo': 'celta',
+    'rc celta': 'celta',
+    'celta de vigo': 'celta',
+    'deportivo alaves': 'alaves',
+    'nec nijmegen': 'nec',
+    'n e c': 'nec',
+    'fc groningen': 'groningen',
+    'sporting cp': 'sporting lisbon',
+    'independiente medellin': 'medellin',
+    'dim': 'medellin',
+    'atletico nacional': 'nacional',
+    'america de cali': 'america cali',
+    'deportivo cali': 'cali',
+    'independiente santa fe': 'santa fe',
+    'atletico junior': 'junior',
+    'junior barranquilla': 'junior',
+  };
+
+  if (aliasMap[clean]) {
+    clean = aliasMap[clean];
+  }
+
+  const stopWords = new Set([
+    'fc', 'cf', 'sc', 'ac', 'cd', 'ud', 'rc', 'rcd', 'sv', 'bv', 'fk', 'sk', 'nk',
+    'club', 'deportivo', 'atletico', 'real', 'sporting', 'de', 'del', 'la', 'el',
+    'los', 'las', '04', '05', '1899', '1909', 'calcio', 'balompie', 'wanderers',
+    'hotspur', 'albion', 'hove'
+  ]);
+
+  const rawTokens = clean.split(' ').filter(Boolean);
+  const filteredTokens = rawTokens.filter((t) => !stopWords.has(t) && t.length >= 2);
+  const tokens = filteredTokens.length > 0 ? filteredTokens : rawTokens;
+
+  return {
+    full: tokens.join(' '),
+    tokens,
+  };
+}
+
+export function doTeamNamesMatch(espnName: string, oddsName: string): boolean {
+  if (!espnName || !oddsName) return false;
+  const a = normalizeTeamForOddsMatch(espnName);
+  const b = normalizeTeamForOddsMatch(oddsName);
+  if (!a.full || !b.full) return false;
+
+  if (a.full === b.full || a.full.includes(b.full) || b.full.includes(a.full)) {
+    return true;
+  }
+
+  // Check if any distinctive token (>= 4 chars) overlaps
+  for (const ta of a.tokens) {
+    for (const tb of b.tokens) {
+      if (ta === tb && ta.length >= 3) return true;
+      if (ta.length >= 4 && tb.length >= 4 && (ta.includes(tb) || tb.includes(ta))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function findMatchingOddsEvent(
+  homeName: string,
+  awayName: string,
+  eventDate: string | undefined,
+  oddsApiList: any[]
+): any | undefined {
+  if (!Array.isArray(oddsApiList) || oddsApiList.length === 0) return undefined;
+
+  // 1. Direct match on both home and away teams
+  const exactBoth = oddsApiList.find(
+    (om: any) =>
+      doTeamNamesMatch(homeName, om.home_team || '') &&
+      doTeamNamesMatch(awayName, om.away_team || '')
+  );
+  if (exactBoth) return exactBoth;
+
+  // 2. Reversed home/away check or single-team + kickoff time proximity (within 18h)
+  const evTime = eventDate ? new Date(eventDate).getTime() : NaN;
+  if (!isNaN(evTime)) {
+    const byTimeAndOneTeam = oddsApiList.find((om: any) => {
+      const omTime = om.commence_time ? new Date(om.commence_time).getTime() : NaN;
+      if (isNaN(omTime)) return false;
+      const diffHours = Math.abs(evTime - omTime) / (1000 * 60 * 60);
+      if (diffHours > 18) return false;
+      const homeMatches = doTeamNamesMatch(homeName, om.home_team || '');
+      const awayMatches = doTeamNamesMatch(awayName, om.away_team || '');
+      return homeMatches || awayMatches;
+    });
+    if (byTimeAndOneTeam) return byTimeAndOneTeam;
+  }
+
+  return undefined;
+}
+
+export function extractBookmakerOddsFromEvent(matched: any): any[] {
+  const oddsList: any[] = [];
+  if (!matched?.bookmakers?.length) return oddsList;
+
+  matched.bookmakers.forEach((bm: any) => {
+    const h2h = bm.markets?.find((m: any) => m.key === 'h2h');
+    const totals = bm.markets?.find((m: any) => m.key === 'totals');
+
+    const outcomes = h2h?.outcomes || [];
+    const hOutcome =
+      outcomes.find((o: any) => o.name === matched.home_team) ||
+      outcomes.find((o: any) => doTeamNamesMatch(matched.home_team || '', o.name || ''));
+    const aOutcome =
+      outcomes.find((o: any) => o.name === matched.away_team) ||
+      outcomes.find((o: any) => doTeamNamesMatch(matched.away_team || '', o.name || ''));
+    const dOutcome = outcomes.find(
+      (o: any) =>
+        String(o.name || '').toLowerCase() === 'draw' ||
+        String(o.name || '').toLowerCase() === 'empate'
+    );
+
+    const totalOutcomes = totals?.outcomes || [];
+    const oOutcome =
+      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over' && Number(o.point) === 2.5) ||
+      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over');
+    const uOutcome =
+      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under' && Number(o.point) === 2.5) ||
+      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under');
+
+    if (hOutcome && aOutcome && Number(hOutcome.price) > 1.0 && Number(aOutcome.price) > 1.0) {
+      oddsList.push({
+        bookmaker: bm.title || bm.key || 'Bookmaker',
+        home: Number(hOutcome.price),
+        draw: dOutcome && Number(dOutcome.price) > 1.0 ? Number(dOutcome.price) : 3.4,
+        away: Number(aOutcome.price),
+        over25: oOutcome && Number(oOutcome.price) > 1.0 ? Number(oOutcome.price) : 1.9,
+        under25: uOutcome && Number(uOutcome.price) > 1.0 ? Number(uOutcome.price) : 1.9,
+        lastUpdated: bm.last_update || new Date().toISOString(),
+        isLiveOddsApi: true,
+      });
+    }
+  });
+
+  return oddsList;
+}
+
+const clientOddsApiCache: Record<string, { timestamp: number; data: any[] }> = {};
+
+export async function fetchOddsApiDirectClient(
+  sportKey: string,
+  apiKey: string,
+  forceRefresh: boolean = false
+): Promise<any[]> {
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey || !sportKey) return [];
+
+  const cacheKey = `${sportKey}_${cleanKey.slice(0, 8)}`;
+  if (!forceRefresh && clientOddsApiCache[cacheKey]) {
+    const entry = clientOddsApiCache[cacheKey];
+    if (Date.now() - entry.timestamp < 20 * 60 * 1000 && entry.data.length > 0) {
+      return entry.data;
+    }
+  }
+
+  try {
+    const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(
+      cleanKey
+    )}&regions=eu,uk,us&markets=h2h,totals&oddsFormat=decimal`;
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (Array.isArray(data) && data.length > 0) {
+      clientOddsApiCache[cacheKey] = { timestamp: Date.now(), data };
+      return data;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Hydrates matches directly in the browser with live bookmaker odds from The Odds API
+ * whenever an API key is configured, throttling requests across active leagues to prevent 429 limits.
+ */
+export async function hydrateMatchesWithLiveOddsApi(
+  matches: any[],
+  oddsApiKey: string,
+  forceRefresh: boolean = false
+): Promise<any[]> {
+  const cleanKey = (oddsApiKey || '').trim();
+  if (!cleanKey || !Array.isArray(matches) || matches.length === 0) return matches;
+
+  // Identify leagues that have matches needing live Odds API hydration
+  const activeLeagueIds = Array.from(
+    new Set(
+      matches
+        .filter((m) => m.status !== 'finished' && !m.odds?.some((o: any) => o.isLiveOddsApi))
+        .map((m) => m.leagueId as LeagueId)
+    )
+  );
+
+  if (activeLeagueIds.length === 0) return matches;
+
+  const oddsByLeague = new Map<string, any[]>();
+
+  // Fetch in small sequential batches of 3 to respect The Odds API per-second rate limits
+  const batchSize = 3;
+  for (let i = 0; i < activeLeagueIds.length; i += batchSize) {
+    const batch = activeLeagueIds.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (lid) => {
+        const cfg = LEAGUES_CONFIG.find((l) => l.id === lid);
+        if (!cfg?.oddsKey) return;
+        const oddsEvents = await fetchOddsApiDirectClient(cfg.oddsKey, cleanKey, forceRefresh);
+        if (oddsEvents.length > 0) {
+          oddsByLeague.set(lid, oddsEvents);
+        }
+      })
+    );
+  }
+
+  if (oddsByLeague.size === 0) return matches;
+
+  return matches.map((m) => {
+    const leagueOdds = oddsByLeague.get(m.leagueId);
+    if (!leagueOdds || leagueOdds.length === 0) return m;
+
+    const matched = findMatchingOddsEvent(
+      m.homeTeam?.name || '',
+      m.awayTeam?.name || '',
+      m.date,
+      leagueOdds
+    );
+    if (!matched) return m;
+
+    const extracted = extractBookmakerOddsFromEvent(matched);
+    if (extracted.length > 0) {
+      return {
+        ...m,
+        odds: extracted,
+      };
+    }
+    return m;
+  });
+}
+
+/**
  * Directly fetches soccer scoreboard from ESPN public APIs.
  * Includes live, upcoming (scheduled), and finished matches from the active matchday,
  * while strictly validating competition membership.
  */
 export async function fetchMatchesDirectlyFromEspn(
-  leagueFilter: LeagueId | 'all' = 'all'
+  leagueFilter: LeagueId | 'all' = 'all',
+  oddsApiKey: string = '',
+  forceRefresh: boolean = false
 ): Promise<any[]> {
   const leaguesToFetch =
     leagueFilter === 'all'
@@ -716,9 +989,6 @@ export async function fetchMatchesDirectlyFromEspn(
         const sbData = await sbRes.json();
         const rawEvents: any[] = [...(sbData.events || [])];
 
-        // Ensure every league has upcoming ("Próximos") matches:
-        // ESPN's default /scoreboard only returns a single day (e.g. Tuesday UCL finished matches or Friday's single league game).
-        // Query +1 and +2 days from the scoreboard's active reference date to capture the rest of the matchday's upcoming fixtures.
         const countUpcoming = (evs: any[]) =>
           evs.filter((ev: any) => !isEspnEventFinished(ev) && !isEspnEventLive(ev)).length;
 
@@ -785,5 +1055,10 @@ export async function fetchMatchesDirectlyFromEspn(
     return new Date(a.date).getTime() - new Date(b.date).getTime();
   });
 
+  if (oddsApiKey && oddsApiKey.trim()) {
+    return hydrateMatchesWithLiveOddsApi(allMatches, oddsApiKey, forceRefresh);
+  }
+
   return allMatches;
 }
+

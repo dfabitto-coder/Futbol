@@ -461,10 +461,12 @@ export function App() {
   }, [currentUserEmail, bankroll, weights, evaluatedMatches, profiles, versions, auditLogs, watchlist]);
 
   // Fetch matches from real API
-  const loadMatches = async (forceRefresh: boolean = false) => {
+  const loadMatches = async (forceRefresh: boolean = false, overrideOddsKey?: string) => {
     if (forceRefresh) setIsRefreshing(true);
     else setIsLoading(true);
     setErrorNotice('');
+
+    const effectiveOddsKey = overrideOddsKey !== undefined ? overrideOddsKey.trim() : oddsApiKey.trim();
 
     try {
       const data = await fetchMatches({
@@ -472,7 +474,7 @@ export function App() {
         forceRefresh,
         weights,
         bankroll,
-        oddsApiKey,
+        oddsApiKey: effectiveOddsKey,
         top5Count: activeProfile.top5Count,
         activeProfile,
       });
@@ -522,9 +524,15 @@ export function App() {
     }
   };
 
+  const handleSaveOddsApiKey = (newKey: string) => {
+    const trimmed = (newKey || '').trim();
+    setOddsApiKey(trimmed);
+    loadMatches(true, trimmed);
+  };
+
   useEffect(() => {
     loadMatches(false);
-  }, [selectedLeague, oddsApiKey]);
+  }, [selectedLeague]);
 
   // Dynamic recalculation on the fly across 15+ markets whenever weights or search parameters change
   const matches = useMemo(() => {
@@ -775,9 +783,12 @@ export function App() {
             bankroll={bankroll}
             onSaveBankroll={setBankroll}
             oddsApiKey={oddsApiKey}
-            onSaveOddsApiKey={setOddsApiKey}
+            onSaveOddsApiKey={handleSaveOddsApiKey}
             currentUserEmail={currentUserEmail || undefined}
             onOpenFirebaseModal={() => setIsFirebaseSyncOpen(true)}
+            liveOddsMatchesCount={
+              matches.filter((m) => m.odds?.some((o: any) => o.isLiveOddsApi)).length
+            }
           />
         )}
       </main>

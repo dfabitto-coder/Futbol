@@ -34,6 +34,7 @@ import {
 } from '../engine/valueBetting';
 import {
   fetchMatchesDirectlyFromEspn,
+  hydrateMatchesWithLiveOddsApi,
   LEAGUES_CONFIG,
 } from './espnDirect';
 import {
@@ -42,7 +43,7 @@ import {
   getFilteredMatchSignals,
 } from '../context/FilterContext';
 
-const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v11_';
+const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v12_';
 const CLIENT_CACHE_TTL_MS = 25 * 60 * 1000;
 
 /**
@@ -611,11 +612,12 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
   const forceRefresh = options.forceRefresh || false;
   const weights = options.weights || DEFAULT_MODEL_WEIGHTS;
   const bankroll = options.bankroll || DEFAULT_BANKROLL;
-  const oddsApiKey = options.oddsApiKey || '';
+  const oddsApiKey = (options.oddsApiKey || '').trim();
   const top5Count = options.top5Count || options.activeProfile?.top5Count || 5;
   const activeProfile = options.activeProfile;
 
-  const cacheKey = `${CLIENT_CACHE_KEY_PREFIX}${league}_${oddsApiKey ? 'custom' : 'std'}`;
+  const keyTag = oddsApiKey ? `odds_${oddsApiKey.slice(0, 8)}` : 'std';
+  const cacheKey = `${CLIENT_CACHE_KEY_PREFIX}${league}_${keyTag}`;
 
   if (!forceRefresh) {
     try {
@@ -623,7 +625,11 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Date.now() - parsed.timestamp < CLIENT_CACHE_TTL_MS && Array.isArray(parsed.matches)) {
-          return enrichMatchesWithEngine(parsed.matches, weights, bankroll, top5Count, activeProfile);
+          let cachedMatches = parsed.matches;
+          if (oddsApiKey) {
+            cachedMatches = await hydrateMatchesWithLiveOddsApi(cachedMatches, oddsApiKey, false);
+          }
+          return enrichMatchesWithEngine(cachedMatches, weights, bankroll, top5Count, activeProfile);
         }
       }
     } catch (e) {
@@ -657,7 +663,7 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
   // Resilient fallback: fetch directly from ESPN public API (works 100% on Vercel, Netlify, etc.)
   if (rawMatches.length === 0) {
     try {
-      rawMatches = await fetchMatchesDirectlyFromEspn(league);
+      rawMatches = await fetchMatchesDirectlyFromEspn(league, oddsApiKey, forceRefresh);
     } catch (espnErr) {
       console.warn('Direct ESPN fetch error:', espnErr);
     }
@@ -665,6 +671,11 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
 
   if (rawMatches.length === 0) {
     throw new Error('No se pudieron cargar partidos. Revisa tu conexión a internet.');
+  }
+
+  // Ensure direct client hydration with The Odds API whenever a key is configured
+  if (oddsApiKey) {
+    rawMatches = await hydrateMatchesWithLiveOddsApi(rawMatches, oddsApiKey, forceRefresh);
   }
 
   const enriched = enrichMatchesWithEngine(rawMatches, weights, bankroll, top5Count, activeProfile);

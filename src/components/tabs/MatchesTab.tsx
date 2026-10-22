@@ -18,6 +18,7 @@ import {
 import { FilterObjective, LeagueId, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { LEAGUES_DATA } from '../LeagueFilter';
 import { useCurrency } from '../../context/CurrencyContext';
+import { doesSignalPassGlobalFilters, useFilterContext } from '../../context/FilterContext';
 
 /**
  * Determines whether a match is currently live in play based on official ESPN status & clock tokens.
@@ -74,10 +75,13 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   selectedLeague,
   onSelectLeague,
   isLoading,
-  activeProfile,
+  activeProfile: propProfile,
   onUpdateProfileObjective,
 }) => {
   const { formatCurrency } = useCurrency();
+  const filterCtx = useFilterContext();
+  const activeProfile = filterCtx?.activeProfile || propProfile;
+
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'SCHEDULED' | 'FINISHED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
@@ -96,7 +100,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   // - TARJETAS (O/U): Distribución Binomial Negativa con promedio del Árbitro asignado y Faltas de equipos
   const isCompatibleMultiEngineMarket = (pick: string): boolean => {
     return (
-      ['1', 'X', '2'].includes(pick) ||
+      ['1', 'X', '2', '1X', 'X2', '12', 'DNB_1', 'DNB_2', 'CleanSheet_Home', 'CleanSheet_Away', 'BTTS_Over2.5'].includes(pick) ||
       ['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(pick) ||
       ['BTTS_Yes', 'BTTS_No'].includes(pick) ||
       ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick) ||
@@ -106,14 +110,16 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   };
 
   const getMatchHighestProbSignal = (m: Match): ValueEdgeSignal | undefined => {
-    const signals = (m.prediction.allSignals || []).filter((s) => isCompatibleMultiEngineMarket(s.pick));
+    const signals = (m.prediction.allSignals || []).filter(
+      (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
+    );
     if (signals.length === 0) return undefined;
     return [...signals].sort((a, b) => b.modelProb - a.modelProb)[0];
   };
 
   const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
     const signals = (m.prediction.allSignals || []).filter(
-      (s) => isCompatibleMultiEngineMarket(s.pick) && !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= 0
+      (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
     );
     if (signals.length === 0) return undefined;
     return [...signals].sort((a, b) => {
@@ -123,9 +129,24 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     })[0];
   };
 
-  // Base matches filtered by league and search query (used for accurate status tab counters)
+  // Base matches filtered by league, global filters, and search query (used for accurate status tab counters)
   const leagueAndSearchFiltered = matches.filter((m) => {
     if (selectedLeague !== 'all' && m.leagueId !== selectedLeague) return false;
+    if (
+      selectedLeague === 'all' &&
+      activeProfile?.selectedLeagues &&
+      activeProfile.selectedLeagues.length > 0 &&
+      !activeProfile.selectedLeagues.includes(m.leagueId)
+    ) {
+      return false;
+    }
+
+    // Ensure match has at least one signal complying with active global filters
+    const hasQualifyingSignal = (m.prediction.allSignals || []).some(
+      (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
+    );
+    if (!hasQualifyingSignal) return false;
+
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       return (
@@ -373,8 +394,8 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
             const timeStr = kickoff.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const dateStr = kickoff.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 
-            const compatibleSignals = (m.prediction.allSignals || []).filter((s) =>
-              isCompatibleMultiEngineMarket(s.pick)
+            const compatibleSignals = (m.prediction.allSignals || []).filter(
+              (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
             );
 
             const sortedSignals = [...compatibleSignals].sort((a, b) => {

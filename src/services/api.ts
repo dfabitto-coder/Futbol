@@ -36,6 +36,10 @@ import {
   fetchMatchesDirectlyFromEspn,
   LEAGUES_CONFIG,
 } from './espnDirect';
+import {
+  doesSignalPassGlobalFilters,
+  getFilteredMatchSignals,
+} from '../context/FilterContext';
 
 const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v11_';
 const CLIENT_CACHE_TTL_MS = 25 * 60 * 1000;
@@ -366,10 +370,14 @@ export function evaluateAllMarketsForMatch(
     };
   };
 
+  const hasClearFavoriteOver60 = dc.homeProb > 0.60 || dc.awayProb > 0.60;
+
   return [
     makeChoice('1X2', 'Resultado Final (1X2)', 'DIXON_COLES_GOALS', [
       { pick: '1', selectionName: `${homeTeam} (1)`, prob: dc.homeProb, defaultOdds: Number((0.96 / Math.max(0.15, dc.homeProb)).toFixed(2)) },
-      { pick: 'X', selectionName: 'Empate (X)', prob: dc.drawProb, defaultOdds: Number((0.96 / Math.max(0.15, dc.drawProb)).toFixed(2)) },
+      ...(!hasClearFavoriteOver60
+        ? [{ pick: 'X' as BetPick, selectionName: 'Empate (X)', prob: dc.drawProb, defaultOdds: Number((0.96 / Math.max(0.15, dc.drawProb)).toFixed(2)) }]
+        : []),
       { pick: '2', selectionName: `${awayTeam} (2)`, prob: dc.awayProb, defaultOdds: Number((0.96 / Math.max(0.15, dc.awayProb)).toFixed(2)) },
     ]),
     makeChoice('DOBLE_OPORTUNIDAD', 'Doble Oportunidad (1X / X2)', 'DIXON_COLES_GOALS', [
@@ -553,6 +561,7 @@ export interface FetchMatchesOptions {
   bankroll?: BankrollSettings;
   oddsApiKey?: string;
   top5Count?: number;
+  activeProfile?: SearchProfile;
 }
 
 export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<Match[]> {
@@ -561,7 +570,8 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
   const weights = options.weights || DEFAULT_MODEL_WEIGHTS;
   const bankroll = options.bankroll || DEFAULT_BANKROLL;
   const oddsApiKey = options.oddsApiKey || '';
-  const top5Count = options.top5Count || 5;
+  const top5Count = options.top5Count || options.activeProfile?.top5Count || 5;
+  const activeProfile = options.activeProfile;
 
   const cacheKey = `${CLIENT_CACHE_KEY_PREFIX}${league}_${oddsApiKey ? 'custom' : 'std'}`;
 
@@ -571,7 +581,7 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Date.now() - parsed.timestamp < CLIENT_CACHE_TTL_MS && Array.isArray(parsed.matches)) {
-          return enrichMatchesWithEngine(parsed.matches, weights, bankroll, top5Count);
+          return enrichMatchesWithEngine(parsed.matches, weights, bankroll, top5Count, activeProfile);
         }
       }
     } catch (e) {
@@ -615,7 +625,7 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
     throw new Error('No se pudieron cargar partidos. Revisa tu conexión a internet.');
   }
 
-  const enriched = enrichMatchesWithEngine(rawMatches, weights, bankroll, top5Count);
+  const enriched = enrichMatchesWithEngine(rawMatches, weights, bankroll, top5Count, activeProfile);
 
   try {
     localStorage.setItem(
@@ -636,7 +646,8 @@ export function enrichMatchesWithEngine(
   matches: any[],
   weights: ModelWeights,
   bankroll: BankrollSettings,
-  top5Count: number = 5
+  top5Count: number = 5,
+  activeProfile?: SearchProfile
 ): Match[] {
   const processed: Match[] = matches.map((m) => {
     const inference = runModelInference(m.homeTeam, m.awayTeam, weights, {
@@ -731,19 +742,25 @@ export function enrichMatchesWithEngine(
     };
   });
 
-  // Calculate Global Top 5 across ALL markets and ALL matches!
-  // STRICT SAFETY CAP: Exclude any signal where edgePct > 10.0% (mathematically implausible anomaly)
+  // Calculate Global Top 5 across ALL markets and ALL matches strictly respecting activeProfile filters!
+  // STRICT SAFETY CAP: Exclude any signal where edgePct > 10.0% or that fails global filters
   const allGlobalSignals: Array<{ matchId: string; pick: string; signal: any }> = [];
   processed.forEach((m) => {
     (m.prediction.allSignals || []).forEach((sig) => {
-      // Exclude anomalous edges above +10.0%
-      if (!sig.isAnomalousEdge && sig.edgePct <= 10.0 && sig.edgePct >= 2.0) {
+      if (doesSignalPassGlobalFilters(sig, m, activeProfile)) {
         allGlobalSignals.push({ matchId: m.id, pick: sig.pick, signal: sig });
       }
     });
   });
 
+  const objective = activeProfile?.filterObjective || 'VALUE';
   allGlobalSignals.sort((a, b) => {
+    if (objective === 'PROBABILITY') {
+      if (b.signal.modelProb !== a.signal.modelProb) {
+        return b.signal.modelProb - a.signal.modelProb;
+      }
+      return b.signal.edgePct - a.signal.edgePct;
+    }
     if (a.signal.isDoubleSignal && !b.signal.isDoubleSignal) return -1;
     if (!a.signal.isDoubleSignal && b.signal.isDoubleSignal) return 1;
     return b.signal.edgePct - a.signal.edgePct;
@@ -771,22 +788,28 @@ export function enrichMatchesWithEngine(
       }
     });
 
-    // Re-sort match signals: Valid non-anomalous (edge <= 10%) first, then double signal, then edge % descending
+    // Re-sort match signals: signals passing global filters first, then by active objective
     m.prediction.allSignals.sort((a, b) => {
+      const aPass = doesSignalPassGlobalFilters(a, m, activeProfile);
+      const bPass = doesSignalPassGlobalFilters(b, m, activeProfile);
+      if (aPass && !bPass) return -1;
+      if (!aPass && bPass) return 1;
+
       const aAnomalous = a.isAnomalousEdge || a.edgePct > 10.0;
       const bAnomalous = b.isAnomalousEdge || b.edgePct > 10.0;
       if (!aAnomalous && bAnomalous) return -1;
       if (aAnomalous && !bAnomalous) return 1;
 
+      if (objective === 'PROBABILITY') {
+        return b.modelProb - a.modelProb;
+      }
       if (a.isDoubleSignal && !b.isDoubleSignal) return -1;
       if (!a.isDoubleSignal && b.isDoubleSignal) return 1;
       return b.edgePct - a.edgePct;
     });
 
-    // Pick valid non-anomalous signal as bestSignal
-    const validMatchSignals = m.prediction.allSignals.filter(
-      (s) => !s.isAnomalousEdge && s.edgePct <= 10.0 && s.edgePct >= -5.0
-    );
+    // Pick bestSignal strictly from signals that pass all active global filters
+    const validMatchSignals = getFilteredMatchSignals(m, activeProfile);
     m.prediction.bestSignal = validMatchSignals.length > 0 ? validMatchSignals[0] : undefined;
     m.isTop5 = matchHasTop5;
   });
@@ -796,15 +819,17 @@ export function enrichMatchesWithEngine(
 
 /**
  * Automates match evaluation as soon as matches finish!
- * Eliminates any manual queue: compares model projection with actual result,
- * computes Log-Loss & Brier score, updates model weights with gradient descent,
- * records model version and audit logs.
+ * CORRECCIÓN 3 (MODO AUTOMÁTICO INTELIGENTE):
+ * Antes de guardar una apuesta en el Historial, verifica que cumpla estrictamente con los filtros globales
+ * (cuotas minOdds-maxOdds, mercados seleccionados, probabilidad mínima, Cap de +10% de Edge y regla anti-empates).
+ * Si el pick no pasa los filtros, NO lo guarda.
  */
 export function evaluateFinishedMatchesAutomatically(
   matches: Match[],
   currentEvaluated: EvaluatedMatch[],
   currentWeights: ModelWeights,
-  bankroll: BankrollSettings
+  bankroll: BankrollSettings,
+  activeProfile?: SearchProfile
 ): {
   newEvaluations: EvaluatedMatch[];
   updatedWeights: ModelWeights;
@@ -858,8 +883,16 @@ export function evaluateFinishedMatchesAutomatically(
       actualOutcome
     );
 
-    const sig = m.prediction.bestSignal;
-    const pick = sig?.pick || '1';
+    // CORRECCIÓN 3: Filtrar estrictamente los picks del partido contra los filtros globales activos.
+    // Si el partido NO tiene ningún pick que cumpla cuotas, mercados seleccionados, probabilidad mínima,
+    // Cap de +10% Edge y la regla anti-empates, NO se guarda en el Historial.
+    const validSignals = getFilteredMatchSignals(m, activeProfile);
+    const sig = validSignals[0];
+    if (!sig || !doesSignalPassGlobalFilters(sig, m, activeProfile)) {
+      continue;
+    }
+
+    const pick = sig.pick;
     let won = false;
     let isVoid = false;
 

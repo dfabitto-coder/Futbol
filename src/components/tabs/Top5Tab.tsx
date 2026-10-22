@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { BankrollSettings, FilterObjective, Match, SearchProfile, ValueEdgeSignal } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
+import { doesSignalPassGlobalFilters, useFilterContext } from '../../context/FilterContext';
 
 interface Top5TabProps {
   matches: Match[];
@@ -28,12 +29,15 @@ interface Top5TabProps {
 
 export const Top5Tab: React.FC<Top5TabProps> = ({
   matches,
-  activeProfile,
+  activeProfile: propProfile,
   isLoading,
   onOpenMonteCarlo,
   onUpdateProfileObjective,
 }) => {
   const { formatCurrency } = useCurrency();
+  const filterCtx = useFilterContext();
+  const activeProfile = filterCtx?.activeProfile || propProfile;
+
   const [selectedMarketCategory, setSelectedMarketCategory] = useState<string>('all');
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
@@ -52,7 +56,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
   // - TARJETAS (O/U 3.5, 4.5): Binomial Negativa (Árbitro asignado + faltas de equipos)
   const isCoreMarket = (pick: string): boolean => {
     return (
-      ['1', 'X', '2'].includes(pick) ||
+      ['1', 'X', '2', '1X', 'X2', '12', 'DNB_1', 'DNB_2', 'CleanSheet_Home', 'CleanSheet_Away', 'BTTS_Over2.5'].includes(pick) ||
       ['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5'].includes(pick) ||
       ['BTTS_Yes', 'BTTS_No'].includes(pick) ||
       ['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(pick) ||
@@ -61,18 +65,26 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     );
   };
 
-  const minProbThreshold = (activeProfile.minProbability || 55) / 100;
+  const minProbThreshold = (activeProfile.minProbability || (currentObjective === 'PROBABILITY' ? 60 : 40)) / 100;
 
   const allCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
-  const fallbackCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
 
   matches.forEach((m) => {
     if (m.status === 'finished') return;
+    if (
+      Array.isArray(activeProfile.selectedLeagues) &&
+      activeProfile.selectedLeagues.length > 0 &&
+      !activeProfile.selectedLeagues.includes(m.leagueId)
+    ) {
+      return;
+    }
+
     (m.prediction.allSignals || []).forEach((sig) => {
       if (!isCoreMarket(sig.pick)) return;
 
-      // STRICT SAFETY CAP - Ignore any bet where calculated Edge exceeds +10.0%
-      if (sig.isAnomalousEdge || sig.edgePct > 10.0) return;
+      // CORRECCIÓN 1 & 2: Validación estricta contra el estado global de Filtros
+      // (cuotas min-max, mercados activos, probabilidad mínima, Cap +10% Edge y bloqueo anti-empates)
+      if (!doesSignalPassGlobalFilters(sig, m, activeProfile)) return;
 
       if (selectedMarketCategory !== 'all') {
         if (selectedMarketCategory === '1X2' && !['1', 'X', '2'].includes(sig.pick)) return;
@@ -83,23 +95,11 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
         if (selectedMarketCategory === 'AH' && !['AH_-0.5_Home', 'AH_+0.5_Away', 'AH_-1.5_Home', 'AH_+1.5_Away'].includes(sig.pick)) return;
       }
 
-      fallbackCandidates.push({ match: m, signal: sig });
-
-      if (currentObjective === 'PROBABILITY') {
-        if (sig.modelProb >= minProbThreshold) {
-          allCandidates.push({ match: m, signal: sig });
-        }
-      } else {
-        if (sig.edgePct >= activeProfile.minEdge && sig.edgePct <= 10.0) {
-          allCandidates.push({ match: m, signal: sig });
-        }
-      }
+      allCandidates.push({ match: m, signal: sig });
     });
   });
 
-  const listToUse = allCandidates.length > 0 ? allCandidates : fallbackCandidates;
-
-  listToUse.sort((a, b) => {
+  allCandidates.sort((a, b) => {
     if (currentObjective === 'PROBABILITY') {
       if (b.signal.modelProb !== a.signal.modelProb) {
         return b.signal.modelProb - a.signal.modelProb;
@@ -112,7 +112,7 @@ export const Top5Tab: React.FC<Top5TabProps> = ({
     }
   });
 
-  const topPicks = listToUse.slice(0, topCount);
+  const topPicks = allCandidates.slice(0, topCount);
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">

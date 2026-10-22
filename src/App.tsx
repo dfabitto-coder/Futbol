@@ -44,6 +44,11 @@ import {
   saveUserDataToFirestore,
 } from './firebase/userSync';
 import { CurrencyProvider, normalizeCurrencyCode } from './context/CurrencyContext';
+import {
+  doesEvaluatedRecordPassGlobalFilters,
+  doesSignalPassGlobalFilters,
+  FilterProvider,
+} from './context/FilterContext';
 
 const DEFAULT_PROFILES: SearchProfile[] = [
   {
@@ -290,16 +295,23 @@ export function App() {
     return profiles.find((p) => p.id === activeProfileId) || profiles[0] || DEFAULT_PROFILES[0];
   }, [profiles, activeProfileId]);
 
-  // Evaluated matches memory (reconciled on load to guarantee status & currency scale match real stats)
+  // Evaluated matches memory (reconciled & filtered on load to guarantee status, currency scale & global filter compliance)
   const [evaluatedMatches, setEvaluatedMatches] = useState<EvaluatedMatch[]>(() => {
     try {
       const savedCurr = normalizeCurrencyCode(localStorage.getItem('kvantbet_currency') || 'COP');
+      const savedProfilesRaw = localStorage.getItem('kvantbet_profiles');
+      const savedProfiles: SearchProfile[] = savedProfilesRaw ? JSON.parse(savedProfilesRaw) : DEFAULT_PROFILES;
+      const savedActiveId = localStorage.getItem('kvantbet_active_profile_id') || 'profile_default';
+      const initialProfile =
+        savedProfiles.find((p) => p.id === savedActiveId) || savedProfiles[0] || DEFAULT_PROFILES[0];
+
       const saved = localStorage.getItem('kvantbet_evaluated_matches');
       if (!saved) return [];
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed)
-        ? parsed.map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr))
-        : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr))
+        .filter((rec: EvaluatedMatch) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, initialProfile));
     } catch {
       return [];
     }
@@ -357,15 +369,21 @@ export function App() {
           if (cloudData) {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
             if (cloudData.weights) setWeights(cloudData.weights);
-            if (cloudData.records && cloudData.records.length > 0) {
-              setEvaluatedMatches(
-                cloudData.records.map((rec) =>
-                  reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP')
-                )
-              );
-            }
             if (cloudData.profiles && cloudData.profiles.length > 0) {
               setProfiles(cloudData.profiles);
+            }
+            if (cloudData.records && cloudData.records.length > 0) {
+              const cloudProfile =
+                (cloudData.profiles || profiles).find((p) => p.id === activeProfileId) ||
+                (cloudData.profiles || profiles)[0] ||
+                activeProfile;
+              setEvaluatedMatches(
+                cloudData.records
+                  .map((rec) =>
+                    reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP')
+                  )
+                  .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, cloudProfile))
+              );
             }
             if (cloudData.versions && cloudData.versions.length > 0) {
               setVersions(cloudData.versions);
@@ -451,30 +469,32 @@ export function App() {
         bankroll,
         oddsApiKey,
         top5Count: activeProfile.top5Count,
+        activeProfile,
       });
 
       setRawMatches(data);
 
-      // AUTOMATIC EVALUATION & CALIBRATION:
-      // Compare finished matches, calculate Brier error, adjust weights via gradient descent
+      // Reconcile existing evaluated matches with real ESPN matchStats & filter strictly by global filters
+      const matchById = new Map(data.map((m) => [m.id, m]));
+      const validExisting = evaluatedMatches
+        .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency))
+        .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile));
+
+      // AUTOMATIC EVALUATION & CALIBRATION (CORRECCIÓN 3):
+      // Before saving any finished match bet, strictly verify it passes global filters
       const autoEval = evaluateFinishedMatchesAutomatically(
         data,
-        evaluatedMatches,
+        validExisting,
         weights,
-        bankroll
+        bankroll,
+        activeProfile
       );
 
-      // Reconcile existing evaluated matches with real ESPN matchStats & re-verify acertado/fallido
-      const matchById = new Map(data.map((m) => [m.id, m]));
-
-      setEvaluatedMatches((prev) => {
-        const reconciledPrev = prev.map((rec) =>
-          reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency)
-        );
-        return autoEval.newEvaluations.length > 0
-          ? [...autoEval.newEvaluations, ...reconciledPrev]
-          : reconciledPrev;
-      });
+      setEvaluatedMatches(
+        autoEval.newEvaluations.length > 0
+          ? [...autoEval.newEvaluations, ...validExisting]
+          : validExisting
+      );
 
       if (autoEval.newEvaluations.length > 0) {
         setWeights(autoEval.updatedWeights);
@@ -501,19 +521,48 @@ export function App() {
   // Dynamic recalculation on the fly across 15+ markets whenever weights or search parameters change
   const matches = useMemo(() => {
     if (rawMatches.length === 0) return [];
-    return enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5);
+    return enrichMatchesWithEngine(
+      rawMatches,
+      weights,
+      bankroll,
+      activeProfile.top5Count || 5,
+      activeProfile
+    );
   }, [rawMatches, weights, bankroll, activeProfile]);
+
+  // Keep evaluatedMatches strictly synchronized with active global filters whenever activeProfile or matches change
+  useEffect(() => {
+    if (matches.length === 0) return;
+    const matchById = new Map(matches.map((m) => [m.id, m]));
+    setEvaluatedMatches((prev) => {
+      const validPrev = prev
+        .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency))
+        .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile));
+
+      const autoEval = evaluateFinishedMatchesAutomatically(
+        matches,
+        validPrev,
+        weights,
+        bankroll,
+        activeProfile
+      );
+
+      return autoEval.newEvaluations.length > 0
+        ? [...autoEval.newEvaluations, ...validPrev]
+        : validPrev;
+    });
+  }, [activeProfile, matches]);
 
   // Positive EV signals pool for Monte Carlo simulations
   const allValueSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];
     matches.forEach((m) => {
       (m.prediction.allSignals || []).forEach((sig) => {
-        if (sig.edgePct >= 2.5) list.push(sig);
+        if (doesSignalPassGlobalFilters(sig, m, activeProfile)) list.push(sig);
       });
     });
     return list;
-  }, [matches]);
+  }, [matches, activeProfile]);
 
   // Profile operations
   const handleSelectProfile = (p: SearchProfile) => {
@@ -571,18 +620,18 @@ export function App() {
     [matches]
   );
 
-  // All active signals for Monte Carlo simulation
+  // All active signals for Monte Carlo simulation strictly passing global filters
   const allActiveSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];
     matches.forEach((m) => {
       (m.prediction?.allSignals || []).forEach((s) => {
-        if (s.edgePct >= activeProfile.minEdge && !s.isAnomalousEdge && s.edgePct <= 10.0) {
+        if (doesSignalPassGlobalFilters(s, m, activeProfile)) {
           list.push(s);
         }
       });
     });
     return list;
-  }, [matches, activeProfile.minEdge]);
+  }, [matches, activeProfile]);
 
   return (
     <CurrencyProvider
@@ -594,6 +643,13 @@ export function App() {
         );
       }}
     >
+      <FilterProvider
+        activeProfile={activeProfile}
+        profiles={profiles}
+        onSelectProfile={handleSelectProfile}
+        onSaveProfile={handleSaveProfile}
+        onDeleteProfile={handleDeleteProfile}
+      >
       <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>
       {/* Offline Status Warning */}
       <OfflineIndicator />
@@ -756,6 +812,7 @@ export function App() {
         onApplyDynamicKelly={handleApplyDynamicKelly}
       />
       </div>
+      </FilterProvider>
     </CurrencyProvider>
   );
 }

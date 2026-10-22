@@ -19,6 +19,10 @@ import {
 import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
 import {
+  doesEvaluatedRecordPassGlobalFilters,
+  useFilterContext,
+} from '../../context/FilterContext';
+import {
   formatActualResultDetail,
   formatMatchWinnerSummary,
   reconcileEvaluatedMatch,
@@ -37,14 +41,19 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   onResetHistory,
 }) => {
   const { currency, formatCurrency } = useCurrency();
+  const filterCtx = useFilterContext();
+  const activeProfile = filterCtx?.activeProfile;
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
 
-  // Reconcile every record against its real match statistics so status & P&L are 100% accurate
+  // Reconcile every record against its real match statistics and active global filters
   const reconciledMatches = useMemo(
-    () => evaluatedMatches.map((m) => reconcileEvaluatedMatch(m, undefined, currency)),
-    [evaluatedMatches, currency]
+    () =>
+      evaluatedMatches
+        .map((m) => reconcileEvaluatedMatch(m, undefined, currency))
+        .filter((m) => doesEvaluatedRecordPassGlobalFilters(m, undefined, activeProfile)),
+    [evaluatedMatches, currency, activeProfile]
   );
 
   const totalEvaluated = reconciledMatches.length;

@@ -26,7 +26,7 @@ jobs:
           # cache: 'npm' <-- Línea comentada para solucionar el error
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --legacy-peer-deps
 
       - name: Ejecutar Filtro Inteligente de Cuota (1s) y Envío Directo a Telegram
         env:

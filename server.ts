@@ -1206,6 +1206,23 @@ app.get('/api/cloud-sync/:syncKey', (req, res) => {
   res.json(entry);
 });
 
+app.post('/api/notifications/config', (req, res) => {
+  const { config } = req.body || {};
+  if (!config) {
+    return res.status(400).json({ error: 'Missing notification config' });
+  }
+  cloudSyncStore['telegram_schedule'] = {
+    config,
+    updatedAt: new Date().toISOString(),
+  };
+  res.json({ ok: true, updatedAt: cloudSyncStore['telegram_schedule'].updatedAt });
+});
+
+app.get('/api/notifications/config', (_req, res) => {
+  const entry = cloudSyncStore['telegram_schedule'];
+  res.json(entry || { config: null });
+});
+
 // Vite Integration
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {

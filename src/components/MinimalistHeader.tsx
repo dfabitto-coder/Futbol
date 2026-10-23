@@ -6,6 +6,7 @@
 import React from 'react';
 import {
   Activity,
+  Bell,
   Cloud,
   Moon,
   RefreshCw,
@@ -20,6 +21,9 @@ interface MinimalistHeaderProps {
   bankroll: BankrollSettings;
   currentUserEmail?: string | null;
   onOpenFirebaseSync: () => void;
+  onOpenNotifications?: () => void;
+  notificationsEnabled?: boolean;
+  notificationsTimesPerDay?: number;
   isAutoSaving?: boolean;
   onRefreshMatches: () => void;
   isRefreshing: boolean;
@@ -33,6 +37,9 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
   bankroll,
   currentUserEmail,
   onOpenFirebaseSync,
+  onOpenNotifications,
+  notificationsEnabled,
+  notificationsTimesPerDay,
   isAutoSaving,
   onRefreshMatches,
   isRefreshing,
@@ -62,11 +69,28 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
 
         {/* Right Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Telegram Cloud Notifications Modal Button */}
+          {onOpenNotifications && (
+            <button
+              onClick={onOpenNotifications}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 transition flex items-center gap-1.5 text-xs font-bold cursor-pointer shadow-xs"
+              title="Configurar horarios de análisis y envío directo a Telegram"
+            >
+              <Bell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden sm:inline">Notificaciones</span>
+              {notificationsEnabled && (
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-[10px] font-mono">
+                  {notificationsTimesPerDay || 3}/día
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Monte Carlo Simulator */}
           {onOpenMonteCarlo && (
             <button
               onClick={onOpenMonteCarlo}
-              className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/30 transition flex items-center gap-1.5 text-xs font-bold cursor-pointer shadow-xs"
+              className="p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition flex items-center gap-1.5 text-xs font-medium cursor-pointer shadow-xs"
               title="Simulador Monte Carlo & Riesgo de Ruina"
             >
               <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />

@@ -38,12 +38,21 @@ import { VariablesAndFiltersTab } from './components/tabs/VariablesAndFiltersTab
 import { SettingsTab } from './components/tabs/SettingsTab';
 import { FirebaseSyncModal } from './components/FirebaseSyncModal';
 import { MonteCarloModal } from './components/MonteCarloModal';
+import { NotificationsModal } from './components/NotificationsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   getConnectedEmail,
+  loadNotificationConfigFromFirestore,
   loadUserDataFromFirestore,
+  saveNotificationConfigToFirestore,
   saveUserDataToFirestore,
 } from './firebase/userSync';
+import {
+  evaluateSmartQuotaSchedule,
+  getDefaultNotificationConfig,
+  NotificationScheduleConfig,
+  sendTop2UpcomingToTelegram,
+} from './services/telegramNotifications';
 import { CurrencyProvider, normalizeCurrencyCode } from './context/CurrencyContext';
 import {
   doesEvaluatedRecordPassGlobalFilters,
@@ -221,6 +230,16 @@ export function App() {
   });
   const [isFirebaseSyncOpen, setIsFirebaseSyncOpen] = useState<boolean>(false);
   const [isMonteCarloOpen, setIsMonteCarloOpen] = useState<boolean>(false);
+  const [isNotificationsModalOpen, setIsNotificationsModalOpen] = useState<boolean>(false);
+  const [notificationConfig, setNotificationConfig] = useState<NotificationScheduleConfig>(() => {
+    try {
+      const saved = localStorage.getItem('kvantbet_notification_config');
+      if (saved) {
+        return { ...getDefaultNotificationConfig(), ...JSON.parse(saved) };
+      }
+    } catch {}
+    return getDefaultNotificationConfig();
+  });
 
   // Bankroll (default COP)
   const [bankroll, setBankroll] = useState<BankrollSettings>(() => {
@@ -462,6 +481,14 @@ export function App() {
           console.error('Error loading Firestore data by email:', err);
         });
     }
+    // Load Telegram notification schedule from Firebase Firestore (/notifications_config/telegram_schedule)
+    loadNotificationConfigFromFirestore(email)
+      .then((cloudNotif) => {
+        if (cloudNotif) {
+          setNotificationConfig(cloudNotif);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Save to local storage
@@ -771,6 +798,49 @@ export function App() {
     return list;
   }, [matches, activeProfile]);
 
+  // Automatic Smart Quota Schedule Watcher (complements GitHub Actions 10-min Cloud Alarm)
+  useEffect(() => {
+    if (!notificationConfig.enabled || matches.length === 0) return;
+
+    const checkScheduleAndSend = async () => {
+      const check = evaluateSmartQuotaSchedule(notificationConfig, 10, new Date());
+      if (!check.shouldTrigger || !check.slotDedupeKey) return;
+
+      // Immediately mark slot in state to prevent concurrent triggers
+      const nextSentMap = {
+        ...(notificationConfig.lastSentMap || {}),
+        [check.slotDedupeKey]: new Date().toISOString(),
+      };
+      const updatedCfg: NotificationScheduleConfig = {
+        ...notificationConfig,
+        lastSentMap: nextSentMap,
+        activeProfile,
+        bankroll,
+        weights,
+        oddsApiKey,
+        updatedAt: new Date().toISOString(),
+      };
+      setNotificationConfig(updatedCfg);
+
+      try {
+        await saveNotificationConfigToFirestore(updatedCfg, currentUserEmail);
+        await sendTop2UpcomingToTelegram({
+          matches,
+          activeProfile,
+          bankroll,
+          config: updatedCfg,
+          slotLabel: check.matchedSlot || check.localTimeInfo.timeHHMM,
+        });
+      } catch (err) {
+        console.error('Error in scheduled Telegram notification:', err);
+      }
+    };
+
+    checkScheduleAndSend();
+    const timer = setInterval(checkScheduleAndSend, 30000);
+    return () => clearInterval(timer);
+  }, [notificationConfig, matches, activeProfile, bankroll, weights, oddsApiKey, currentUserEmail]);
+
   return (
     <CurrencyProvider
       initialCurrency={bankroll.currency}
@@ -797,6 +867,9 @@ export function App() {
         bankroll={bankroll}
         currentUserEmail={currentUserEmail}
         onOpenFirebaseSync={() => setIsFirebaseSyncOpen(true)}
+        onOpenNotifications={() => setIsNotificationsModalOpen(true)}
+        notificationsEnabled={notificationConfig.enabled}
+        notificationsTimesPerDay={notificationConfig.timesPerDay}
         isAutoSaving={isAutoSaving}
         onRefreshMatches={() => loadMatches(true)}
         isRefreshing={isRefreshing}
@@ -932,6 +1005,7 @@ export function App() {
             if (cloudData.versions) setVersions(cloudData.versions);
             if (cloudData.auditLog) setAuditLogs(cloudData.auditLog);
             if (cloudData.watchlist) setWatchlist(cloudData.watchlist);
+            if (cloudData.notificationConfig) setNotificationConfig(cloudData.notificationConfig);
           }
         }}
         onEmailDisconnected={() => {
@@ -942,6 +1016,20 @@ export function App() {
         weights={weights}
         lastSyncedAt={lastSyncedAt}
         isAutoSaving={isAutoSaving}
+      />
+
+      {/* Telegram & Cloud Schedule Notifications Modal */}
+      <NotificationsModal
+        isOpen={isNotificationsModalOpen}
+        onClose={() => setIsNotificationsModalOpen(false)}
+        config={notificationConfig}
+        onSaveConfig={(newCfg) => setNotificationConfig(newCfg)}
+        matches={matches}
+        activeProfile={activeProfile}
+        bankroll={bankroll}
+        weights={weights}
+        oddsApiKey={oddsApiKey}
+        currentUserEmail={currentUserEmail}
       />
 
       {/* Monte Carlo Simulation Modal (Idea 3: Stress test & Dynamic Kelly) */}

@@ -23,6 +23,11 @@ import {
   SearchProfile,
   WatchlistEntry,
 } from '../types/football';
+import {
+  extractTelegramBotToken,
+  getDefaultNotificationConfig,
+  NotificationScheduleConfig,
+} from '../services/telegramNotifications';
 
 export interface FirebaseUserData {
   userId: string;
@@ -36,6 +41,7 @@ export interface FirebaseUserData {
   versions?: ModelVersionRecord[];
   auditLog?: AuditLogEntry[];
   watchlist?: WatchlistEntry[];
+  notificationConfig?: NotificationScheduleConfig;
 }
 
 /**
@@ -213,3 +219,114 @@ export async function loadUserDataFromFirestore(emailOrUserId: string): Promise<
     return null;
   }
 }
+
+/**
+ * Saves the Telegram Notification Schedule to Firebase Firestore (/notifications_config/telegram_schedule)
+ * so both GitHub Actions (10-min cloud alarm) and the backend server can read it.
+ */
+export async function saveNotificationConfigToFirestore(
+  config: NotificationScheduleConfig,
+  userEmail?: string | null
+): Promise<NotificationScheduleConfig> {
+  await ensureFirebaseAuth();
+
+  const normalizedConfig: NotificationScheduleConfig = {
+    ...config,
+    telegramBotToken: extractTelegramBotToken(config.telegramBotToken),
+    telegramChatId: (config.telegramChatId || '5768108940').trim(),
+    schedules: (config.schedules || []).slice(0, config.timesPerDay),
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    localStorage.setItem('kvantbet_notification_config', JSON.stringify(normalizedConfig));
+  } catch {}
+
+  const configPath = 'notifications_config/telegram_schedule';
+  try {
+    await setDoc(doc(db, 'notifications_config', 'telegram_schedule'), normalizedConfig, { merge: true });
+
+    if (userEmail) {
+      const userKey = getEmailDocKey(userEmail);
+      await setDoc(
+        doc(db, 'users', userKey),
+        {
+          notificationConfig: normalizedConfig,
+          lastSyncedAt: normalizedConfig.updatedAt,
+        },
+        { merge: true }
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, configPath);
+  }
+
+  // Also sync to backend Express server for live background execution
+  try {
+    await fetch('/api/notifications/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: normalizedConfig }),
+    });
+  } catch {
+    // Ignore if offline or static
+  }
+
+  return normalizedConfig;
+}
+
+/**
+ * Loads the Telegram Notification Schedule from Firebase Firestore (/notifications_config/telegram_schedule)
+ */
+export async function loadNotificationConfigFromFirestore(
+  userEmail?: string | null
+): Promise<NotificationScheduleConfig> {
+  let localFallback: NotificationScheduleConfig | null = null;
+  try {
+    const saved = localStorage.getItem('kvantbet_notification_config');
+    if (saved) {
+      localFallback = JSON.parse(saved);
+    }
+  } catch {}
+
+  await ensureFirebaseAuth();
+  const configPath = 'notifications_config/telegram_schedule';
+
+  try {
+    const snap = await getDoc(doc(db, 'notifications_config', 'telegram_schedule'));
+    if (snap.exists()) {
+      const cloudConfig = snap.data() as NotificationScheduleConfig;
+      const merged: NotificationScheduleConfig = {
+        ...getDefaultNotificationConfig(),
+        ...cloudConfig,
+        telegramBotToken: extractTelegramBotToken(cloudConfig.telegramBotToken),
+      };
+      try {
+        localStorage.setItem('kvantbet_notification_config', JSON.stringify(merged));
+      } catch {}
+      return merged;
+    }
+
+    if (userEmail) {
+      const userKey = getEmailDocKey(userEmail);
+      const userSnap = await getDoc(doc(db, 'users', userKey));
+      if (userSnap.exists() && userSnap.data()?.notificationConfig) {
+        const userNotif = userSnap.data().notificationConfig as NotificationScheduleConfig;
+        return {
+          ...getDefaultNotificationConfig(),
+          ...userNotif,
+          telegramBotToken: extractTelegramBotToken(userNotif.telegramBotToken),
+        };
+      }
+    }
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.GET, configPath);
+    } catch {
+      // Fallback to local if offline
+    }
+  }
+
+  return localFallback || getDefaultNotificationConfig();
+}
+

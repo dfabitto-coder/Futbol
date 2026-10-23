@@ -35,6 +35,42 @@
         }
       },
       "required": ["userId", "email"]
+    },
+    "NotificationConfig": {
+      "title": "NotificationConfig",
+      "description": "Cloud notification schedule and Telegram delivery configuration",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether scheduled Telegram notifications are enabled"
+        },
+        "timesPerDay": {
+          "type": "number",
+          "description": "Number of daily analyses (1 to 5)"
+        },
+        "schedules": {
+          "type": "array",
+          "description": "Exact HH:mm times in user local timezone (e.g. 10:00, 16:00, 22:00)"
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone identifier for smart quota comparison"
+        },
+        "telegramChatId": {
+          "type": "string",
+          "description": "Telegram target chat ID"
+        },
+        "telegramBotToken": {
+          "type": "string",
+          "description": "Telegram Bot API token"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp when schedule was saved"
+        }
+      },
+      "required": ["enabled", "timesPerDay", "schedules", "timezone", "telegramChatId", "telegramBotToken"]
     }
   },
   "firestore": {
@@ -43,6 +79,12 @@
         "$ref": "#/entities/UserProfile"
       },
       "description": "User personal betting portfolio, bankroll, records and calibrated weights isolated by user UID"
+    },
+    "/notifications_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/NotificationConfig"
+      },
+      "description": "Cloud-saved notification schedules read by GitHub Actions cron and backend scheduler"
     }
   }
 }

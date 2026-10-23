@@ -1,0 +1,38 @@
+name: Despertador en la Nube - Telegram Top Valor (Cada 10 min)
+
+on:
+  schedule:
+    # Se ejecuta en los servidores de GitHub cada 10 minutos en punto sin costo
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      forceSend:
+        description: 'Forzar envío inmediato ignorando filtro de hora (true/false)'
+        required: false
+        default: 'false'
+
+jobs:
+  check-and-notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Ejecutar Filtro Inteligente de Cuota (1s) y Envío Directo a Telegram
+        env:
+          FORCE_SEND: ${{ github.event.inputs.forceSend || 'false' }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: npx tsx scripts/telegram-cron.ts

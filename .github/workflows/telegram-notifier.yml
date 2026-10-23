@@ -3,7 +3,7 @@ name: Despertador en la Nube - Telegram Top Valor (Cada 10 min)
 on:
   schedule:
     # Se ejecuta en los servidores de GitHub cada 10 minutos en punto sin costo
-    - cron: '*/10 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       forceSend:

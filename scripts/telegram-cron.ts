@@ -21,7 +21,7 @@ import {
   NotificationScheduleConfig,
   sendTop2UpcomingToTelegram,
 } from '../src/services/telegramNotifications';
-import { fetchRealMatchesFromEspnClient } from '../src/services/espnDirect';
+import { fetchMatchesDirectlyFromEspn } from '../src/services/espnDirect';
 import { enrichMatchesWithEngine } from '../src/services/api';
 import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
@@ -125,7 +125,7 @@ async function runCloudCron() {
   const weights = config.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
 
-  const rawMatches = await fetchRealMatchesFromEspnClient('all', oddsApiKey);
+  const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
   const enrichedMatches = enrichMatchesWithEngine(
     rawMatches,
     weights,

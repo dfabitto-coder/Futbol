@@ -2,8 +2,7 @@ name: Despertador en la Nube - Telegram Top Valor (Cada 10 min)
 
 on:
   schedule:
-    # Se ejecuta en los servidores de GitHub cada 10 minutos en punto sin costo
-    - cron: '*/30 * * * *'
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
       forceSend:
@@ -13,7 +12,7 @@ on:
 
 jobs:
   check-and-notify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # <-- Versión fijada para evitar el warning
     timeout-minutes: 3
 
     steps:
@@ -24,7 +23,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+          # cache: 'npm' <-- Línea comentada para solucionar el error
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund

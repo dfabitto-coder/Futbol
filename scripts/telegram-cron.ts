@@ -106,7 +106,7 @@ async function runCloudCron() {
   if (!config.telegramChatId) config.telegramChatId = DEFAULT_TELEGRAM_CHAT_ID;
 
   // 2. Filtro Inteligente de Cuota (1 segundo)
-  const check = evaluateSmartQuotaSchedule(config, 10, new Date());
+  const check = evaluateSmartQuotaSchedule(config, 45, new Date());
   const elapsedFilterMs = Date.now() - startMs;
 
   if (!check.shouldTrigger && !forceSend) {

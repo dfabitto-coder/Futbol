@@ -466,7 +466,7 @@ export async function sendTop2UpcomingToTelegram(params: {
 
   if (top2.length === 0) {
     const infoMsg = [
-      `ℹ️ <b>REPORTE PROGRAMADO • FUTBOL QUANT</b>`,
+      `ℹ️ <b>• FUTBOL </b>`,
       `⏰ <b>Horario:</b> ${escapeHtml(slotLabel || 'Manual')} (${escapeHtml(config.timezone)})`,
       ``,
       `En este momento no se encontraron pronósticos en partidos por iniciar que superen tus filtros globales activos (Edge mín: +${activeProfile.minEdge}%, Cuotas: ${activeProfile.minOdds}-${activeProfile.maxOdds}).`,

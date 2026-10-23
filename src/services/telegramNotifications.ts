@@ -367,7 +367,7 @@ export function formatIndividualPickTelegramMessage(params: {
       : `${formatStakeAmount(sig.recommendedStake, currency)} (Kelly 1/4: ${(sig.kellyFraction * 100).toFixed(2)}%)`;
 
   const lines: string[] = [
-    `🚨 <b>TOP VALOR #${rank} DE ${totalPicks} • FUTBOL QUANT</b>`,
+    `🚨 <b>TOP VALOR #${rank} DE ${totalPicks} • FUTBOL </b>`,
     slotLabel
       ? `⏰ <b>Horario Programado:</b> ${escapeHtml(slotLabel)} (${escapeHtml(timezone)})`
       : `⚡ <b>Envío Directo Instantáneo</b> (${escapeHtml(timezone)})`,

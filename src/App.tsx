@@ -41,13 +41,6 @@ import { MonteCarloModal } from './components/MonteCarloModal';
 import { NotificationsModal } from './components/NotificationsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
-  getConnectedEmail,
-  loadNotificationConfigFromFirestore,
-  loadUserDataFromFirestore,
-  saveNotificationConfigToFirestore,
-  saveUserDataToFirestore,
-} from './firebase/userSync';
-import {
   evaluateSmartQuotaSchedule,
   getDefaultNotificationConfig,
   NotificationScheduleConfig,
@@ -60,6 +53,63 @@ import {
   FilterProvider,
 } from './context/FilterContext';
 
+// ============================================================================
+// 🚀 REEMPLAZO DE FIREBASE POR UPSTASH (Inyección de lógica)
+// ============================================================================
+const getConnectedEmail = () => {
+  try { return localStorage.getItem('user_email'); } catch { return null; }
+};
+
+const upstashFetch = async (key: string, email: string | null) => {
+  if (!email) return null;
+  const url = import.meta.env.VITE_UPSTASH_REDIS_REST_URL;
+  const token = import.meta.env.VITE_UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+  try {
+    const res = await fetch(`${url}/get/${email}:${key}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json();
+    return data.result ? JSON.parse(data.result) : null;
+  } catch (err) {
+    console.error('Error leyendo Upstash:', err);
+    return null;
+  }
+};
+
+const upstashSet = async (key: string, value: any, email: string | null) => {
+  if (!email) return;
+  const url = import.meta.env.VITE_UPSTASH_REDIS_REST_URL;
+  const token = import.meta.env.VITE_UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return;
+  try {
+    await fetch(`${url}/set/${email}:${key}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(value),
+    });
+  } catch (err) {
+    console.error('Error guardando en Upstash:', err);
+  }
+};
+
+const loadUserDataFromFirestore = async (email: string) => {
+  return await upstashFetch('user_data', email);
+};
+
+const saveUserDataToFirestore = async (email: string, data: any) => {
+  await upstashSet('user_data', data, email);
+};
+
+const loadNotificationConfigFromFirestore = async (email: string | null) => {
+  return await upstashFetch('telegram_schedule', email);
+};
+
+const saveNotificationConfigToFirestore = async (config: any, email: string | null) => {
+  await upstashSet('telegram_schedule', config, email);
+};
+// ============================================================================
+
 const DEFAULT_PROFILES: SearchProfile[] = [
   {
     id: 'profile_default',
@@ -70,31 +120,12 @@ const DEFAULT_PROFILES: SearchProfile[] = [
     minOdds: 1.25,
     maxOdds: 5.5,
     selectedLeagues: [
-      'col.1',
-      'eng.1',
-      'esp.1',
-      'uefa.champions',
-      'ita.1',
-      'ger.1',
-      'fra.1',
-      'uefa.europa',
-      'eng.2',
-      'ned.1',
-      'por.1',
-      'bra.1',
-      'arg.1',
-      'mex.1',
-      'usa.1',
-      'uefa.conference',
-      'copa.libertadores',
+      'col.1', 'eng.1', 'esp.1', 'uefa.champions', 'ita.1', 'ger.1', 'fra.1',
+      'uefa.europa', 'eng.2', 'ned.1', 'por.1', 'bra.1', 'arg.1', 'mex.1',
+      'usa.1', 'uefa.conference', 'copa.libertadores',
     ],
     selectedMarkets: [
-      '1X2',
-      'OverUnder15',
-      'OverUnder25',
-      'OverUnder35',
-      'BTTS',
-      'AsianHandicap',
+      '1X2', 'OverUnder15', 'OverUnder25', 'OverUnder35', 'BTTS', 'AsianHandicap',
     ],
     top5Count: 5,
     filterObjective: 'VALUE',
@@ -114,30 +145,12 @@ const DEFAULT_PROFILES: SearchProfile[] = [
     minOdds: 1.20,
     maxOdds: 2.80,
     selectedLeagues: [
-      'eng.1',
-      'esp.1',
-      'uefa.champions',
-      'ita.1',
-      'ger.1',
-      'fra.1',
-      'uefa.europa',
-      'eng.2',
-      'ned.1',
-      'por.1',
-      'bra.1',
-      'arg.1',
-      'mex.1',
-      'usa.1',
-      'uefa.conference',
-      'copa.libertadores',
+      'eng.1', 'esp.1', 'uefa.champions', 'ita.1', 'ger.1', 'fra.1',
+      'uefa.europa', 'eng.2', 'ned.1', 'por.1', 'bra.1', 'arg.1', 'mex.1',
+      'usa.1', 'uefa.conference', 'copa.libertadores',
     ],
     selectedMarkets: [
-      '1X2',
-      'DoubleChance',
-      'OverUnder15',
-      'OverUnder25',
-      'BTTS',
-      'DNB',
+      '1X2', 'DoubleChance', 'OverUnder15', 'OverUnder25', 'BTTS', 'DNB',
     ],
     top5Count: 5,
     weights: DEFAULT_MODEL_WEIGHTS,
@@ -424,7 +437,7 @@ export function App() {
   // Raw matches from API
   const [rawMatches, setRawMatches] = useState<Match[]>([]);
 
-  // Load initial data from Firestore if an email was already connected
+  // Load initial data from Upstash if an email was already connected
   useEffect(() => {
     const email = getConnectedEmail();
     if (email) {
@@ -478,10 +491,10 @@ export function App() {
           }
         })
         .catch((err) => {
-          console.error('Error loading Firestore data by email:', err);
+          console.error('Error loading Upstash data by email:', err);
         });
     }
-    // Load Telegram notification schedule from Firebase Firestore (/notifications_config/telegram_schedule)
+    // Load Telegram notification schedule from Upstash
     loadNotificationConfigFromFirestore(email)
       .then((cloudNotif) => {
         if (cloudNotif) {
@@ -507,18 +520,10 @@ export function App() {
       console.error('Storage error:', e);
     }
   }, [
-    bankroll,
-    weights,
-    profiles,
-    activeProfileId,
-    evaluatedMatches,
-    versions,
-    auditLogs,
-    watchlist,
-    oddsApiKey,
+    bankroll, weights, profiles, activeProfileId, evaluatedMatches, versions, auditLogs, watchlist, oddsApiKey,
   ]);
 
-  // Auto-sync with Firestore by connected email
+  // Auto-sync with Upstash by connected email
   useEffect(() => {
     if (!currentUserEmail) return;
     const timeout = setTimeout(async () => {
@@ -564,12 +569,10 @@ export function App() {
 
       setRawMatches(data);
 
-      // Read latest reset markers from state / localStorage so reset matches are never re-imported
       const savedDismissedRaw = localStorage.getItem('kvantbet_dismissed_match_ids');
       const currentDismissed: string[] = savedDismissedRaw ? JSON.parse(savedDismissedRaw) : dismissedMatchIds;
       const currentResetAt = Number(localStorage.getItem('kvantbet_history_reset_at') || historyResetAt || 0);
 
-      // Reconcile existing evaluated matches with real ESPN matchStats & filter strictly by global filters
       const matchById = new Map(data.map((m) => [m.id, m]));
       const validExisting = deduplicateEvaluatedMatches(
         evaluatedMatches
@@ -581,7 +584,6 @@ export function App() {
           .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
       );
 
-      // Filter out any finished matches that were dismissed when the user reset their history
       const eligibleForAutoEval = data.filter(
         (m) =>
           !isRecordDismissedByReset(
@@ -593,7 +595,6 @@ export function App() {
           )
       );
 
-      // AUTOMATIC EVALUATION & CALIBRATION (Punto 4: Mejor Valor Único y Deduplicado):
       const autoEval = evaluateFinishedMatchesAutomatically(
         eligibleForAutoEval,
         validExisting,
@@ -638,7 +639,6 @@ export function App() {
     loadMatches(false);
   }, [selectedLeague]);
 
-  // Dynamic recalculation on the fly across 15+ markets whenever weights or search parameters change
   const matches = useMemo(() => {
     if (rawMatches.length === 0) return [];
     return enrichMatchesWithEngine(
@@ -650,7 +650,6 @@ export function App() {
     );
   }, [rawMatches, weights, bankroll, activeProfile]);
 
-  // Keep evaluatedMatches strictly synchronized with active global filters whenever activeProfile or matches change
   useEffect(() => {
     if (matches.length === 0) return;
     const matchById = new Map(matches.map((m) => [m.id, m]));
@@ -692,7 +691,6 @@ export function App() {
     });
   }, [activeProfile, matches, dismissedMatchIds, historyResetAt]);
 
-  // Positive EV signals pool for Monte Carlo simulations
   const allValueSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];
     matches.forEach((m) => {
@@ -703,7 +701,6 @@ export function App() {
     return list;
   }, [matches, activeProfile]);
 
-  // Profile operations
   const handleSelectProfile = (p: SearchProfile) => {
     setActiveProfileId(p.id);
   };
@@ -768,24 +765,16 @@ export function App() {
 
     if (currentUserEmail) {
       saveUserDataToFirestore(currentUserEmail, {
-        bankroll,
-        records: [],
-        weights,
-        profiles,
-        versions,
-        auditLog: auditLogs,
-        watchlist,
+        bankroll, records: [], weights, profiles, versions, auditLog: auditLogs, watchlist,
       });
     }
   };
 
-  // Counts for tabs
   const liveCount = useMemo(
     () => matches.filter((m) => isMatchCurrentlyLive(m)).length,
     [matches]
   );
 
-  // All active signals for Monte Carlo simulation strictly passing global filters
   const allActiveSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];
     matches.forEach((m) => {
@@ -798,7 +787,6 @@ export function App() {
     return list;
   }, [matches, activeProfile]);
 
-  // Automatic Smart Quota Schedule Watcher (complements GitHub Actions 10-min Cloud Alarm)
   useEffect(() => {
     if (!notificationConfig.enabled || matches.length === 0) return;
 
@@ -806,7 +794,6 @@ export function App() {
       const check = evaluateSmartQuotaSchedule(notificationConfig, 10, new Date());
       if (!check.shouldTrigger || !check.slotDedupeKey) return;
 
-      // Immediately mark slot in state to prevent concurrent triggers
       const nextSentMap = {
         ...(notificationConfig.lastSentMap || {}),
         [check.slotDedupeKey]: new Date().toISOString(),
@@ -901,7 +888,6 @@ export function App() {
           </div>
         )}
 
-        {/* Tab 1: Top Valor (4 Mercados Clave) */}
         {activeTab === 'top5' && (
           <Top5Tab
             matches={matches}
@@ -919,7 +905,6 @@ export function App() {
           />
         )}
 
-        {/* Tab 2: Partidos */}
         {activeTab === 'matches' && (
           <MatchesTab
             matches={matches}
@@ -937,7 +922,6 @@ export function App() {
           />
         )}
 
-        {/* Tab 3: Historial (con opción de Restablecer) */}
         {activeTab === 'learning' && (
           <ModelLearningTab
             weights={weights}
@@ -947,7 +931,6 @@ export function App() {
           />
         )}
 
-        {/* Tab 4: Aciertos Mercados (Todos los 15 mercados de cada partido de mayor a menor) */}
         {activeTab === 'markets' && (
           <MarketsPerformanceTab
             evaluatedMatches={evaluatedMatches}
@@ -955,7 +938,6 @@ export function App() {
           />
         )}
 
-        {/* Tab 5: Filtros de Búsqueda */}
         {activeTab === 'filters' && (
           <VariablesAndFiltersTab
             activeProfile={activeProfile}
@@ -968,7 +950,6 @@ export function App() {
           />
         )}
 
-        {/* Tab 5: Ajustes, Fuentes Oficiales y The Odds API Key */}
         {activeTab === 'settings' && (
           <SettingsTab
             bankroll={bankroll}
@@ -984,12 +965,13 @@ export function App() {
         )}
       </main>
 
-      {/* Cloud Sync Modal by Email */}
+      {/* Cloud Sync Modal by Email (Mantiene el nombre del componente pero usa Upstash internamente en App.tsx) */}
       <FirebaseSyncModal
         isOpen={isFirebaseSyncOpen}
         onClose={() => setIsFirebaseSyncOpen(false)}
         currentUserEmail={currentUserEmail}
         onEmailConnected={(email, cloudData) => {
+          localStorage.setItem('user_email', email); // <-- Guarda el correo para Upstash
           setCurrentUserEmail(email);
           if (cloudData) {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
@@ -1009,6 +991,7 @@ export function App() {
           }
         }}
         onEmailDisconnected={() => {
+          localStorage.removeItem('user_email'); // <-- Borra el correo al salir
           setCurrentUserEmail(null);
         }}
         bankroll={bankroll}

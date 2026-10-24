@@ -3,16 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Despertador en la Nube (GitHub Actions - cada 10 minutos):
- * 1. Lee los horarios guardados en Firebase Firestore (/notifications_config/telegram_schedule).
- * 2. Filtro inteligente de cuota (1 seg): Compara la hora actual del país con las horas de Firebase.
+ * 1. Lee los horarios guardados en Upstash Redis (telegram_schedule).
+ * 2. Filtro inteligente de cuota (1 seg): Compara la hora actual del país con las horas de Upstash.
  *    Si no es la hora programada, se apaga en <1 segundo sin gastar peticiones de la API.
  * 3. Envío directo a Telegram: Si es una de las horas programadas, analiza los partidos que
  *    aún no han comenzado y envía los 2 primeros de Top Valor individualmente con todos los detalles.
  */
 
-import { initializeApp } from 'firebase/app';
-import { doc, getDoc, getFirestore, setDoc } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import { Redis } from '@upstash/redis';
 import {
   DEFAULT_TELEGRAM_BOT_TOKEN,
   DEFAULT_TELEGRAM_CHAT_ID,
@@ -26,6 +24,12 @@ import { enrichMatchesWithEngine } from '../src/services/api';
 import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
 import { SearchProfile } from '../src/types/football';
+
+// Conexión a Upstash
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_URL!,
+  token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+});
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -78,22 +82,18 @@ async function runCloudCron() {
   const startMs = Date.now();
   const forceSend = process.env.FORCE_SEND === 'true';
 
-  // 1. Conectar a Firebase Firestore y leer horarios (< 1s)
-  const app = initializeApp(firebaseConfig);
-  const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  const configRef = doc(db, 'notifications_config', 'telegram_schedule');
-
+  // 1. Leer horarios desde Upstash Redis (< 1s)
   let config: NotificationScheduleConfig = getDefaultNotificationConfig();
   try {
-    const snap = await getDoc(configRef);
-    if (snap.exists()) {
+    const savedConfig = await redis.get<NotificationScheduleConfig>('telegram_schedule');
+    if (savedConfig) {
       config = {
         ...config,
-        ...(snap.data() as NotificationScheduleConfig),
+        ...savedConfig,
       };
     }
   } catch (err: any) {
-    console.warn('[Cloud Cron] Aviso leyendo Firestore, usando configuración base:', err?.message);
+    console.warn('[Cloud Cron] Aviso leyendo Upstash, usando configuración base:', err?.message);
   }
 
   if (process.env.TELEGRAM_BOT_TOKEN) {
@@ -152,28 +152,26 @@ async function runCloudCron() {
     `[Telegram Éxito] Enviados ${sendResult.sentCount} picks individuales a Chat ID ${config.telegramChatId}.`
   );
 
-  // 5. Registrar envío en Firebase para no duplicar dentro de la misma ventana de 10 minutos
+  // 5. Registrar envío en Upstash para no duplicar dentro de la misma ventana de 10 minutos
   if (check.slotDedupeKey) {
     const nextSentMap = {
       ...(config.lastSentMap || {}),
       [check.slotDedupeKey]: new Date().toISOString(),
     };
     try {
-      await setDoc(
-        configRef,
-        {
-          lastSentMap: nextSentMap,
-          lastExecutionLog: {
-            timestamp: new Date().toISOString(),
-            status: sendResult.sentCount > 0 ? 'sent' : 'no_picks',
-            message: `Enviados ${sendResult.sentCount} picks de Top Valor en horario ${slotLabel}`,
-            slot: slotLabel,
-          },
-        },
-        { merge: true }
-      );
+      config.lastSentMap = nextSentMap;
+      config.lastExecutionLog = {
+        timestamp: new Date().toISOString(),
+        status: sendResult.sentCount > 0 ? 'sent' : 'no_picks',
+        message: `Enviados ${sendResult.sentCount} picks de Top Valor en horario ${slotLabel}`,
+        slot: slotLabel,
+      };
+      
+      // Guardar en Upstash
+      await redis.set('telegram_schedule', JSON.stringify(config));
+      
     } catch (err: any) {
-      console.warn('[Cloud Cron] No se pudo actualizar lastSentMap en Firestore:', err?.message);
+      console.warn('[Cloud Cron] No se pudo actualizar lastSentMap en Upstash:', err?.message);
     }
   }
 

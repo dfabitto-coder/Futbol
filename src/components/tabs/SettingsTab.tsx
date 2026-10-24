@@ -162,7 +162,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const quickPresets =
     currency === 'COP'
-      ? [500000, 1500000, 3000000, 5000000]
+      ? [50000, 1500000, 3000000, 5000000]
       : [500, 1500, 3000, 5000];
 
   return (
@@ -256,11 +256,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
               <input
                 type="number"
-                min="10"
+                min={currency === 'COP' ? 50000 : 10}
                 step={currency === 'COP' ? 50000 : 50}
                 value={tempBankroll.totalBankroll}
                 onChange={(e) => {
-                  const nextVal = Number(e.target.value);
+                  let nextVal = Number(e.target.value);
+                  // Forzar mínimo de 50.000 COP
+                  if (currency === 'COP' && nextVal < 50000) {
+                    nextVal = 50000;
+                  }
                   const nextBankroll = { ...tempBankroll, totalBankroll: nextVal, currency };
                   setTempBankroll(nextBankroll);
                 }}
@@ -306,7 +310,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
             <Cloud className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
-            <span>Sincronización en la Nube (Firestore)</span>
+            <span>Sincronización en la Nube (Upstash Redis)</span>
           </div>
 
           <div className="space-y-3 text-xs">
@@ -326,7 +330,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              Puedes sincronizar con cualquier correo electrónico sin contraseñas ni inicios de sesión de terceros. Los datos se persisten en Google Cloud Firestore y en almacenamiento local.
+              Puedes sincronizar con cualquier correo electrónico sin contraseñas ni inicios de sesión de terceros. Los datos se persisten de forma segura en Upstash Redis y en almacenamiento local.
             </p>
           </div>
         </div>

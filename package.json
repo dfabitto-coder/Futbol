@@ -24,7 +24,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
-    "@upstash/redis": "^1.31.3",
+    "@upstash/redis": "^1.31.3"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

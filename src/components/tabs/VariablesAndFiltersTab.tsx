@@ -54,7 +54,10 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
     const oldVal = profileForm[field];
     const updated = { ...profileForm, [field]: value, updatedAt: new Date().toISOString() };
     setProfileForm(updated);
+    
+    // Guardar y forzar que este sea el perfil activo en App.tsx
     onSaveProfile(updated);
+    onSelectProfile(updated);
 
     onLogAudit({
       id: `audit_man_${Date.now()}`,
@@ -74,14 +77,13 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
     const updated: SearchProfile = {
       ...profileForm,
       filterObjective: objective,
-      // If switching to probability mode and minProbability wasn't set, default to 60%
-      minProbability: isProb ? (profileForm.minProbability || 60) : profileForm.minProbability,
-      // Adjust minEdge default for probability mode if user wants softer edge constraint
-      minEdge: isProb && profileForm.minEdge > 2.0 ? 1.0 : profileForm.minEdge,
+      minProbability: isProb ? (profileForm.minProbability || 60) : (profileForm.minProbability || 40),
+      minEdge: isProb && (profileForm.minEdge || 0) > 2.0 ? 1.0 : (profileForm.minEdge || 3.5),
       updatedAt: new Date().toISOString(),
     };
     setProfileForm(updated);
     onSaveProfile(updated);
+    onSelectProfile(updated);
     setFeedback(isProb ? 'Modo: Mayor Probabilidad activado' : 'Modo: Puro Valor de Mercado activado');
     setTimeout(() => setFeedback(''), 2500);
 
@@ -145,6 +147,7 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
     };
     setProfileForm(defProf);
     onSaveProfile(defProf);
+    onSelectProfile(defProf);
     setFeedback('Filtros restablecidos a valores óptimos.');
     setTimeout(() => setFeedback(''), 2500);
   };
@@ -182,7 +185,6 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
           </button>
         </div>
       </div>
-
 
       {/* Selector Principal: Por Puro Valor vs Mayor Probabilidad */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-3">
@@ -239,7 +241,7 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
                 Objetivo: Ventaja matemática EV+
               </span>
               <span className="text-slate-500 dark:text-slate-400 font-mono">
-                Min Edge: +{profileForm.minEdge}%
+                Min Edge: +{profileForm.minEdge || 3.5}%
               </span>
             </div>
           </button>
@@ -308,7 +310,10 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
             max="85"
             step="1"
             value={profileForm.minProbability || (currentObjective === 'PROBABILITY' ? 60 : 40)}
-            onChange={(e) => updateField('minProbability', parseInt(e.target.value, 10))}
+            onChange={(e) => {
+              const val = parseInt(e.target.value, 10);
+              updateField('minProbability', isNaN(val) ? 40 : val);
+            }}
             className="w-full accent-emerald-500 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
@@ -330,7 +335,7 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
               <span>Ventaja Mínima en Cuota (Edge)</span>
             </span>
             <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-              +{Math.min(9.5, profileForm.minEdge).toFixed(1)}% (Cap: +10%)
+              +{Math.min(9.5, profileForm.minEdge || 3.5).toFixed(1)}% (Cap: +10%)
             </span>
           </div>
           <input
@@ -338,8 +343,11 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
             min="0.0"
             max="9.5"
             step="0.5"
-            value={Math.min(9.5, profileForm.minEdge)}
-            onChange={(e) => updateField('minEdge', parseFloat(e.target.value))}
+            value={Math.min(9.5, profileForm.minEdge || 3.5)}
+            onChange={(e) => {
+              const val = parseFloat(e.target.value);
+              updateField('minEdge', isNaN(val) ? 3.5 : val);
+            }}
             className="w-full accent-emerald-500 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
@@ -369,7 +377,10 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
                 max="3.0"
                 step="0.05"
                 value={profileForm.minOdds || 1.25}
-                onChange={(e) => updateField('minOdds', parseFloat(e.target.value))}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  updateField('minOdds', isNaN(val) ? 1.25 : val);
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs text-slate-900 dark:text-white"
                 placeholder="Mín"
               />
@@ -382,7 +393,10 @@ export const VariablesAndFiltersTab: React.FC<VariablesAndFiltersTabProps> = ({
                 max="20.0"
                 step="0.5"
                 value={profileForm.maxOdds || 5.5}
-                onChange={(e) => updateField('maxOdds', parseFloat(e.target.value))}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  updateField('maxOdds', isNaN(val) ? 5.5 : val);
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs text-slate-900 dark:text-white"
                 placeholder="Máx"
               />

@@ -1,5 +1,9 @@
 name: Despertador en la Nube - Telegram Top Valor (Cada 10 min)
 
+concurrency:
+  group: telegram-cron-group
+  cancel-in-progress: true
+
 on:
   schedule:
     - cron: '0 * * * *'

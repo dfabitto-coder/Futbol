@@ -1,13 +1,6 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- *
- * Despertador en la Nube (GitHub Actions - cada 10 minutos):
- * 1. Lee los horarios guardados en Upstash Redis (telegram_schedule).
- * 2. Filtro inteligente de cuota (1 seg): Compara la hora actual del país con las horas de Upstash.
- *    Si no es la hora programada, se apaga en <1 segundo sin gastar peticiones de la API.
- * 3. Envío directo a Telegram: Si es una de las horas programadas, analiza los partidos que
- *    aún no han comenzado y envía los 2 primeros de Top Valor individualmente con todos los detalles.
  */
 
 import { Redis } from '@upstash/redis';
@@ -25,11 +18,14 @@ import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
 import { SearchProfile } from '../src/types/football';
 
-// Conexión a Upstash
 const redis = new Redis({
   url: process.env.UPSTASH_REDIS_REST_URL!,
   token: process.env.UPSTASH_REDIS_REST_TOKEN!,
 });
+
+// Leer el correo desde los secretos de GitHub
+const MY_EMAIL = process.env.MY_EMAIL || 'default';
+const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -39,37 +35,8 @@ const DEFAULT_CRON_PROFILE: SearchProfile = {
   minConfidence: 60,
   minOdds: 1.25,
   maxOdds: 5.5,
-  selectedLeagues: [
-    'col.1',
-    'eng.1',
-    'esp.1',
-    'uefa.champions',
-    'ita.1',
-    'ger.1',
-    'fra.1',
-    'uefa.europa',
-    'eng.2',
-    'ned.1',
-    'por.1',
-    'bra.1',
-    'arg.1',
-    'mex.1',
-    'usa.1',
-    'uefa.conference',
-    'copa.libertadores',
-  ],
-  selectedMarkets: [
-    '1X2',
-    'DoubleChance',
-    'OverUnder15',
-    'OverUnder25',
-    'OverUnder35',
-    'BTTS',
-    'AsianHandicap',
-    'Corners',
-    'Cards',
-    'DNB',
-  ],
+  selectedLeagues: ['col.1', 'eng.1', 'esp.1', 'uefa.champions', 'ita.1', 'ger.1', 'fra.1', 'uefa.europa', 'eng.2', 'ned.1', 'por.1', 'bra.1', 'arg.1', 'mex.1', 'usa.1', 'uefa.conference', 'copa.libertadores'],
+  selectedMarkets: ['1X2', 'DoubleChance', 'OverUnder15', 'OverUnder25', 'OverUnder35', 'BTTS', 'AsianHandicap', 'Corners', 'Cards', 'DNB'],
   top5Count: 5,
   filterObjective: 'VALUE',
   minProbability: 50,
@@ -82,30 +49,23 @@ async function runCloudCron() {
   const startMs = Date.now();
   const forceSend = process.env.FORCE_SEND === 'true';
 
-  // 1. Leer horarios desde Upstash Redis (< 1s)
+  // 1. Leer configuración desde UPSTASH usando el correo
   let config: NotificationScheduleConfig = getDefaultNotificationConfig();
   try {
-    const savedConfig = await redis.get<NotificationScheduleConfig>('telegram_schedule');
+    const savedConfig = await redis.get<NotificationScheduleConfig>(SCHEDULE_KEY);
     if (savedConfig) {
-      config = {
-        ...config,
-        ...savedConfig,
-      };
+      config = { ...config, ...savedConfig };
     }
   } catch (err: any) {
     console.warn('[Cloud Cron] Aviso leyendo Upstash, usando configuración base:', err?.message);
   }
 
-  if (process.env.TELEGRAM_BOT_TOKEN) {
-    config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
-  }
-  if (process.env.TELEGRAM_CHAT_ID) {
-    config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
-  }
+  if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (process.env.TELEGRAM_CHAT_ID) config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
   if (!config.telegramBotToken) config.telegramBotToken = DEFAULT_TELEGRAM_BOT_TOKEN;
   if (!config.telegramChatId) config.telegramChatId = DEFAULT_TELEGRAM_CHAT_ID;
 
-  // 2. Filtro Inteligente de Cuota (1 segundo)
+  // 2. Filtro Inteligente
   const check = evaluateSmartQuotaSchedule(config, 45, new Date());
   const elapsedFilterMs = Date.now() - startMs;
 
@@ -115,26 +75,18 @@ async function runCloudCron() {
   }
 
   const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
-  console.log(
-    `[Despertador Activo] Coincidencia de horario: ${slotLabel} en ${config.timezone}. Analizando partidos por comenzar...`
-  );
+  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando partidos...`);
 
-  // 3. Analizar partidos que aún no han comenzado y obtener Top 2 Valor
+  // 3. Analizar partidos
   const activeProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
   const bankroll = config.bankroll || DEFAULT_BANKROLL;
   const weights = config.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
 
   const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
-  const enrichedMatches = enrichMatchesWithEngine(
-    rawMatches,
-    weights,
-    bankroll,
-    activeProfile.top5Count || 5,
-    activeProfile
-  );
+  const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
 
-  // 4. Enviar los 2 primeros del Top Valor individualmente y con todos los detalles a Telegram
+  // 4. Enviar a Telegram
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
@@ -148,11 +100,9 @@ async function runCloudCron() {
     process.exit(1);
   }
 
-  console.log(
-    `[Telegram Éxito] Enviados ${sendResult.sentCount} picks individuales a Chat ID ${config.telegramChatId}.`
-  );
+  console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks a Chat ID ${config.telegramChatId}.`);
 
-  // 5. Registrar envío en Upstash para no duplicar dentro de la misma ventana de 10 minutos
+  // 5. Guardar registro en UPSTASH usando el correo
   if (check.slotDedupeKey) {
     const nextSentMap = {
       ...(config.lastSentMap || {}),
@@ -163,15 +113,12 @@ async function runCloudCron() {
       config.lastExecutionLog = {
         timestamp: new Date().toISOString(),
         status: sendResult.sentCount > 0 ? 'sent' : 'no_picks',
-        message: `Enviados ${sendResult.sentCount} picks de Top Valor en horario ${slotLabel}`,
+        message: `Enviados ${sendResult.sentCount} picks en horario ${slotLabel}`,
         slot: slotLabel,
       };
-      
-      // Guardar en Upstash
-      await redis.set('telegram_schedule', JSON.stringify(config));
-      
+      await redis.set(SCHEDULE_KEY, JSON.stringify(config));
     } catch (err: any) {
-      console.warn('[Cloud Cron] No se pudo actualizar lastSentMap en Upstash:', err?.message);
+      console.warn('[Cloud Cron] No se pudo guardar en Upstash:', err?.message);
     }
   }
 

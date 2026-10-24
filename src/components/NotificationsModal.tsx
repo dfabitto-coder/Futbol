@@ -176,19 +176,24 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   const handleSaveAndClose = async () => {
     setIsSaving(true);
     setErrorMsg('');
-    setStatusMsg('Guardando horarios en Firebase Firestore...');
+    setStatusMsg('Guardando horarios en la nube...');
 
     try {
       const nextConfig = buildPayloadConfig();
-      const saved = await saveNotificationConfigToFirestore(nextConfig, currentUserEmail);
-      onSaveConfig(saved);
-      setStatusMsg('¡Horarios registrados en tu base de datos de Firebase!');
+      
+      // Guardamos en Upstash usando el puente
+      await saveNotificationConfigToFirestore(nextConfig, currentUserEmail);
+      
+      // Actualizamos el estado de la App con el objeto local (evita el undefined)
+      onSaveConfig(nextConfig);
+      
+      setStatusMsg('¡Horarios registrados en tu base de datos!');
       setTimeout(() => {
         setStatusMsg('');
         onClose();
       }, 900);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Error al guardar en Firebase.');
+      setErrorMsg(err?.message || 'Error al guardar en la nube.');
     } finally {
       setIsSaving(false);
     }
@@ -201,15 +206,17 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
 
     try {
       const currentConfig = buildPayloadConfig();
-      // First save to Firebase so cloud state matches
-      const saved = await saveNotificationConfigToFirestore(currentConfig, currentUserEmail);
-      onSaveConfig(saved);
+      
+      // Guardamos en Upstash
+      await saveNotificationConfigToFirestore(currentConfig, currentUserEmail);
+      onSaveConfig(currentConfig);
 
+      // Enviamos a Telegram usando el objeto local
       const res = await sendTop2UpcomingToTelegram({
         matches,
         activeProfile,
         bankroll,
-        config: saved,
+        config: currentConfig, 
         slotLabel: `Prueba Manual (${localTimeInfo.timeHHMM})`,
       });
 
@@ -220,7 +227,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
         setStatusMsg('Enviado aviso a Telegram: No hay partidos sin comenzar que pasen los filtros actuales.');
       } else {
         setStatusMsg(
-          `¡Enviados ${res.sentCount} picks individuales del Top Valor a tu Telegram (${saved.telegramChatId})!`
+          `¡Enviados ${res.sentCount} picks individuales del Top Valor a tu Telegram (${currentConfig.telegramChatId})!`
         );
       }
     } catch (err: any) {
@@ -257,7 +264,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                 </span>
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Firebase Cloud Sync • GitHub Actions (cada 10 min) • Filtro Inteligente 1s • Top 2 Valor
+                Upstash Cloud Sync • GitHub Actions (cada 10 min) • Filtro Inteligente 1s • Top 2 Valor
               </p>
             </div>
           </div>
@@ -543,7 +550,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             </div>
           </div>
 
-          {/* Step 3: Cloud Architecture Summary (Firebase + GitHub Actions 10m + 1s Quota Filter) */}
+          {/* Step 3: Cloud Architecture Summary */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-[11px]">
             <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Cloud className="w-3.5 h-3.5 text-emerald-500" />
@@ -551,13 +558,13 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-600 dark:text-slate-400">
               <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <strong className="text-slate-900 dark:text-white">1. Guardado en Firebase:</strong> Al pulsar Guardar y Cerrar, tus {timesPerDay} horarios ({schedules.slice(0, timesPerDay).join(', ')}) quedan registrados en Firestore.
+                <strong className="text-slate-900 dark:text-white">1. Guardado en Upstash:</strong> Al pulsar Guardar y Cerrar, tus {timesPerDay} horarios ({schedules.slice(0, timesPerDay).join(', ')}) quedan registrados en la nube.
               </div>
               <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
                 <strong className="text-slate-900 dark:text-white">2. Despertador GitHub Actions:</strong> Workflow <code>telegram-notifier.yml</code> programado cada 10 minutos (<code>*/10 * * * *</code>) sin costo.
               </div>
               <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <strong className="text-slate-900 dark:text-white">3. Filtro Inteligente de Cuota:</strong> Compara la hora de {timezone} con Firebase; si no es tu hora, se apaga en 1 segundo sin gastar API.
+                <strong className="text-slate-900 dark:text-white">3. Filtro Inteligente de Cuota:</strong> Compara la hora de {timezone} con Upstash; si no es tu hora, se apaga en 1 segundo sin gastar API.
               </div>
               <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
                 <strong className="text-slate-900 dark:text-white">4. Envío Directo a Telegram:</strong> Analiza solo partidos sin comenzar y envía los 2 primeros de Top Valor individualmente con todos los detalles.
@@ -598,7 +605,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             {isSaving ? (
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Guardando en Firebase...</span>
+                <span>Guardando en la nube...</span>
               </>
             ) : (
               <>

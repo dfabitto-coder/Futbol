@@ -13,7 +13,7 @@ import {
   sendTop2UpcomingToTelegram,
 } from '../src/services/telegramNotifications';
 import { fetchMatchesDirectlyFromEspn } from '../src/services/espnDirect';
-import { enrichMatchesWithEngine } from '../src/services/api';
+import { enrichMatchesWithEngine, evaluateFinishedMatchesAutomatically } from '../src/services/api'; // <-- AÑADIDO AQUÍ
 import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
 import { SearchProfile } from '../src/types/football';
@@ -23,10 +23,9 @@ const redis = new Redis({
   token: process.env.UPSTASH_REDIS_REST_TOKEN!,
 });
 
-// Leer el correo desde los secretos de GitHub
 const MY_EMAIL = process.env.MY_EMAIL || 'default';
 const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
-const USER_DATA_KEY = `${MY_EMAIL}:user_data`; // <-- NUEVA LLAVE EN TIEMPO REAL
+const USER_DATA_KEY = `${MY_EMAIL}:user_data`;
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -47,72 +46,91 @@ const DEFAULT_CRON_PROFILE: SearchProfile = {
 };
 
 async function runCloudCron() {
-  const startMs = Date.now();
   const forceSend = process.env.FORCE_SEND === 'true';
 
-  // 1. Leer configuración de horario desde UPSTASH
+  // 1. Leer configuración de horario
   let config: NotificationScheduleConfig = getDefaultNotificationConfig();
   try {
     const savedConfig = await redis.get<NotificationScheduleConfig>(SCHEDULE_KEY);
-    if (savedConfig) {
-      config = { ...config, ...savedConfig };
-    }
+    if (savedConfig) config = { ...config, ...savedConfig };
   } catch (err: any) {
-    console.warn('[Cloud Cron] Aviso leyendo Upstash (Schedule), usando configuración base:', err?.message);
+    console.warn('[Cloud Cron] Aviso leyendo Upstash (Schedule):', err?.message);
   }
 
   if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   if (process.env.TELEGRAM_CHAT_ID) config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
-  if (!config.telegramBotToken) config.telegramBotToken = DEFAULT_TELEGRAM_BOT_TOKEN;
-  if (!config.telegramChatId) config.telegramChatId = DEFAULT_TELEGRAM_CHAT_ID;
 
-  // 2. Filtro Inteligente
+  // 2. Leer datos del usuario (Banca, Perfiles, Historial y Pesos)
+  let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
+  let bankroll = config.bankroll || DEFAULT_BANKROLL;
+  let userData: any = null;
+  
+  try {
+    userData = await redis.get<any>(USER_DATA_KEY);
+    if (userData) {
+      if (userData.bankroll) bankroll = userData.bankroll;
+      if (userData.profiles && Array.isArray(userData.profiles) && userData.profiles.length > 0) {
+        const appProfile = userData.profiles.find((p: any) => p.id === 'profile_default') || userData.profiles[0];
+        if (appProfile) activeProfile = appProfile;
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData):', err?.message);
+  }
+
+  // 3. BUSCAR PARTIDOS Y EVALUAR TERMINADOS AUTOMÁTICAMENTE (¡NUEVO!)
+  const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
+  const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
+  
+  if (userData) {
+    console.log('[Cloud Cron] Evaluando partidos finalizados y actualizando historial...');
+    const previousRecords = userData.records || [];
+    const currentWeights = userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+    
+    // Esta función evalúa los partidos que ya terminaron y actualiza los pesos
+    const autoEval = evaluateFinishedMatchesAutomatically(
+      rawMatches,
+      previousRecords,
+      currentWeights,
+      bankroll,
+      activeProfile
+    );
+
+    if (autoEval.newEvaluations.length > 0 || autoEval.newVersionRecord) {
+      console.log(`[Cloud Cron] Se evaluaron ${autoEval.newEvaluations.length} partidos nuevos. Guardando en Upstash...`);
+      
+      // Actualizamos los datos en la nube
+      userData.records = [...autoEval.newEvaluations, ...previousRecords];
+      userData.weights = autoEval.updatedWeights;
+      
+      if (autoEval.newVersionRecord) {
+        userData.versions = [autoEval.newVersionRecord, ...(userData.versions || [])];
+      }
+      if (autoEval.newAuditLogs.length > 0) {
+        userData.auditLog = [...autoEval.newAuditLogs, ...(userData.auditLog || [])];
+      }
+
+      // Guardamos silenciosamente en Upstash
+      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
+    } else {
+      console.log('[Cloud Cron] No hay partidos nuevos terminados para evaluar.');
+    }
+  }
+
+  // 4. Filtro Inteligente de Envío a Telegram
   const check = evaluateSmartQuotaSchedule(config, 45, new Date());
-  const elapsedFilterMs = Date.now() - startMs;
-
   if (!check.shouldTrigger && !forceSend) {
-    console.log(`[Filtro Inteligente ${elapsedFilterMs}ms] ${check.reason}`);
+    console.log(`[Filtro Inteligente] ${check.reason}`);
     process.exit(0);
   }
 
   const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
-  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando partidos...`);
+  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
 
-  // 3. Leer datos EN TIEMPO REAL desde user_data (La misma que usa la App)
-  let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
-  let bankroll = config.bankroll || DEFAULT_BANKROLL;
-  
-  try {
-    const userData = await redis.get<any>(USER_DATA_KEY);
-    if (userData) {
-      // Obtener la banca real de la App
-      if (userData.bankroll) {
-        bankroll = userData.bankroll;
-      }
-      // Obtener los perfiles reales de la App
-      if (userData.profiles && Array.isArray(userData.profiles) && userData.profiles.length > 0) {
-        // Buscamos el perfil por defecto (el que editas en la App) o usamos el primero
-        const appProfile = userData.profiles.find((p: any) => p.id === 'profile_default') || userData.profiles[0];
-        if (appProfile) {
-          activeProfile = appProfile;
-        }
-      }
-    }
-  } catch (err: any) {
-    console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData), usando config de schedule:', err?.message);
-  }
-
-  // Sincronizar el objeto config para que `sendTop2...` use los datos reales
-  config.activeProfile = activeProfile;
-  config.bankroll = bankroll;
-
-  const weights = activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
-  const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
-
-  const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
+  const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
   const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
 
-  // 4. Enviar a Telegram (usando el perfil y banca en tiempo real)
+  // 5. Enviar a Telegram
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
@@ -126,26 +144,12 @@ async function runCloudCron() {
     process.exit(1);
   }
 
-  console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks a Chat ID ${config.telegramChatId}.`);
+  console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks.`);
 
-  // 5. Guardar registro en UPSTASH (en la llave de schedule)
+  // 6. Guardar registro de envío
   if (check.slotDedupeKey) {
-    const nextSentMap = {
-      ...(config.lastSentMap || {}),
-      [check.slotDedupeKey]: new Date().toISOString(),
-    };
-    try {
-      config.lastSentMap = nextSentMap;
-      config.lastExecutionLog = {
-        timestamp: new Date().toISOString(),
-        status: sendResult.sentCount > 0 ? 'sent' : 'no_picks',
-        message: `Enviados ${sendResult.sentCount} picks en horario ${slotLabel}`,
-        slot: slotLabel,
-      };
-      await redis.set(SCHEDULE_KEY, JSON.stringify(config));
-    } catch (err: any) {
-      console.warn('[Cloud Cron] No se pudo guardar en Upstash:', err?.message);
-    }
+    config.lastSentMap = { ...(config.lastSentMap || {}), [check.slotDedupeKey]: new Date().toISOString() };
+    await redis.set(SCHEDULE_KEY, JSON.stringify(config));
   }
 
   process.exit(0);

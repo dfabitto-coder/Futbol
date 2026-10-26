@@ -30,9 +30,10 @@ import {
 
 /**
  * Determines whether a match is currently live in play based on official ESPN status & clock tokens.
- * Does NOT override scheduled upcoming matches, ensuring "Próximos" always displays all scheduled fixtures.
+ * Includes a real-world time check to prevent ESPN API lag from showing "ghost" live matches.
  */
 export function isMatchCurrentlyLive(m: Match): boolean {
+  // 1. Verificación por estado explícito
   if (
     m.status === 'scheduled' ||
     m.status === 'finished' ||
@@ -41,10 +42,26 @@ export function isMatchCurrentlyLive(m: Match): boolean {
   ) {
     return false;
   }
+
+  // 2. Verificación por tiempo real (Evita el bug de ESPN de partidos "zombis")
+  if (m.date) {
+    const now = new Date().getTime();
+    const matchTime = new Date(m.date).getTime();
+    const diffHours = (now - matchTime) / (1000 * 60 * 60);
+
+    // Si el partido empezó hace más de 2.5 horas, ya terminó (incluso con tiempo extra).
+    if (diffHours > 2.5) return false;
+    
+    // Si el partido empieza en el futuro (más de 10 minutos), no está en vivo.
+    if (diffHours < -0.16) return false;
+  }
+
+  // 3. Si ESPN dice explícitamente que está en vivo, y estamos en el rango de tiempo, es verdad.
   if (m.status === 'live') return true;
 
   const disp = (m.statusDisplay || '').toUpperCase().trim();
   const clk = (m.clock || '').toUpperCase().trim();
+  
   if (disp === 'SCHEDULED' || disp === 'PROGRAMADO' || clk === "0'" || disp === "0'") {
     return false;
   }
@@ -63,6 +80,7 @@ export function isMatchCurrentlyLive(m: Match): boolean {
     'FIRST HALF',
     'SECOND HALF',
   ];
+  
   if (liveTokens.includes(disp) || liveTokens.includes(clk)) return true;
   if (/^[1-9]\d*(\+\d+)?'$/.test(disp) || /^[1-9]\d*(\+\d+)?'$/.test(clk)) return true;
 
@@ -103,10 +121,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     }
   };
 
-  // 3 Independent Statistical Modules:
-  // - GOLES (1X2, O/U, BTTS, AH): Dixon-Coles & Matriz de Poisson
-  // - CÓRNERS (O/U): Distribución de Poisson con promedios A Favor/En Contra (últ. 10 partidos ESPN)
-  // - TARJETAS (O/U): Distribución Binomial Negativa con promedio del Árbitro asignado y Faltas de equipos
   const isCompatibleMultiEngineMarket = (pick: string): boolean => {
     return (
       ['1', 'X', '2', '1X', 'X2', '12', 'DNB_1', 'DNB_2', 'CleanSheet_Home', 'CleanSheet_Away', 'BTTS_Over2.5'].includes(pick) ||
@@ -131,7 +145,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     })[0];
   };
 
-  // Punto 1 & 3: Busca entre TODOS los mercados válidos deduplicados y selecciona ESTRICTAMENTE el que tenga el Edge más alto
   const getMatchBestValueSignal = (m: Match): ValueEdgeSignal | undefined => {
     const signals = deduplicateCorrelatedSignals(
       (m.prediction.allSignals || []).filter(
@@ -145,7 +158,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     })[0];
   };
 
-  // Base matches filtered by league, global filters, and search query (used for accurate status tab counters)
   const leagueAndSearchFiltered = matches.filter((m) => {
     if (selectedLeague !== 'all' && m.leagueId !== selectedLeague) return false;
     if (
@@ -157,7 +169,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
       return false;
     }
 
-    // Ensure match has at least one signal complying with active global filters
     const hasQualifyingSignal = (m.prediction.allSignals || []).some(
       (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
     );
@@ -181,11 +192,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   ).length;
   const countFinished = leagueAndSearchFiltered.filter((m) => m.status === 'finished').length;
 
-  // Apply status filter:
-  // - ALL ("Todos"): Muestra TODOS (En Directo + Próximos + Finalizados)
-  // - LIVE ("En Directo"): Solo partidos en vivo
-  // - SCHEDULED ("Próximos"): Solo partidos programados por jugarse
-  // - FINISHED ("Finalizados"): Solo partidos terminados
   const filtered = leagueAndSearchFiltered.filter((m) => {
     const liveNow = isMatchCurrentlyLive(m);
     const isFinished = m.status === 'finished';
@@ -194,10 +200,9 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     if (statusFilter === 'LIVE') return liveNow;
     if (statusFilter === 'SCHEDULED') return isUpcoming;
     if (statusFilter === 'FINISHED') return isFinished;
-    return true; // 'ALL' includes live, scheduled, and finished
+    return true;
   });
 
-  // Sort matches: in 'ALL', group Live first -> Scheduled (Próximos) -> Finished, or by objective within status
   filtered.sort((a, b) => {
     const aLive = isMatchCurrentlyLive(a);
     const bLive = isMatchCurrentlyLive(b);
@@ -221,7 +226,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
-      {/* Top Header Bar (Matches VariablesAndFiltersTab & SettingsTab design) */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800">
         <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
           <Calendar className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
@@ -242,7 +246,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
         </div>
       </div>
 
-      {/* Control Panel Card (Styled identically to VariablesAndFiltersTab cards) */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -256,7 +259,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
           </span>
         </div>
 
-        {/* Status Filter Buttons + Objective Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
@@ -308,7 +310,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
           </div>
         </div>
 
-        {/* League Selector */}
         <div className="pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
@@ -360,7 +361,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
         )}
       </div>
 
-      {/* Match List */}
       {isLoading ? (
         <div className="p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 text-center text-slate-500 dark:text-slate-400 text-xs font-mono">
           Sincronizando calendario oficial de ESPN (En Directo, Próximos y Finalizados)...
@@ -414,8 +414,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
               isCompatibleMultiEngineMarket(s.pick)
             );
 
-            // For expanded market breakdown: include all deduplicated signals of enabled markets & odds range
-            // so the user can inspect 🟢 APOSTAR, 🟡 DUDOSO, and 🔴 NO APOSTAR picks dynamically
             const expandedMarketSignals = deduplicateCorrelatedSignals(
               (m.prediction.allSignals || []).filter((s) => {
                 if (!isCompatibleMultiEngineMarket(s.pick)) return false;
@@ -471,7 +469,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                     : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {/* Header: League & Status */}
                 <div className="flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">
@@ -502,7 +499,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                   </div>
                 </div>
 
-                {/* Matchup Row */}
                 <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <img
@@ -543,7 +539,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                   </div>
                 </div>
 
-                {/* Footer Row: Highlighted Signal with Traffic Light & Expand Toggle */}
                 <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
                   {topSignal && topTl ? (
                     <div className="space-y-1 min-w-0 flex-1">
@@ -615,10 +610,8 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                   </button>
                 </div>
 
-                {/* Expanded Multi-Engine Markets Breakdown */}
                 {isExpanded && (
                   <div className="pt-2.5 border-t border-slate-200/60 dark:border-slate-800/60 space-y-2.5 animate-in fade-in">
-                    {/* 3 Independent Statistical Modules Summary */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
                       <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                         <div className="font-sans font-bold text-emerald-600 dark:text-emerald-400 text-[10px] uppercase tracking-wider">
@@ -675,7 +668,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                                 : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800'
                             }`}
                           >
-                            {/* Top Row: Traffic Light Button in Top-Left Corner + Odds & Fair Odds */}
                             <div className="flex items-center justify-between gap-2">
                               <span
                                 className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 flex items-center gap-1 ${sigBadgeClass}`}
@@ -694,7 +686,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                               </div>
                             </div>
 
-                            {/* Full-width Selection Name without truncation */}
                             <div className="w-full">
                               <div className="font-bold text-slate-900 dark:text-white break-words whitespace-normal leading-snug">
                                 {sig.selectionName}
@@ -704,7 +695,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                               </div>
                             </div>
 
-                            {/* Edge & Stake Row */}
                             <div className="flex items-center justify-between gap-2 font-mono pt-0.5">
                               <div
                                 className={`font-bold ${
@@ -727,12 +717,10 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                               </div>
                             </div>
 
-                            {/* International Odds Warning */}
                             <div className="px-2 py-1 rounded bg-rose-500/10 border border-rose-500/20 text-[10px] text-rose-600 dark:text-rose-400 leading-tight font-medium">
                               ⚠️ Cuota de referencia internacional. Verificar cuota local (ej. Betplay). Si la cuota local es menor a <strong className="font-mono">@{sigTl.fairOdds}</strong>, el valor desaparece.
                             </div>
 
-                            {/* Footer Row: Sharp Ref */}
                             <div className="pt-1 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
                               <span>
                                 Sharp Ref: <strong className="text-slate-700 dark:text-slate-300">{sig.bookmaker} @ {sig.bestOdds.toFixed(2)}</strong>

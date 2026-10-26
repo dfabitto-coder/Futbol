@@ -31,7 +31,7 @@ import { DEFAULT_BANKROLL } from './engine/valueBetting';
 import { MinimalistHeader } from './components/MinimalistHeader';
 import { MainTabId, MinimalistTabBar } from './components/MinimalistTabBar';
 import { Top5Tab } from './components/tabs/Top5Tab';
-import { isMatchCurrentlyLive, MatchesTab } from './components/tabs/MatchesTab';
+import { isMatchCurrentlyLive, MatchesTab, isMatchToday } from './components/tabs/MatchesTab';
 import { ModelLearningTab } from './components/tabs/ModelLearningTab';
 import { MarketsPerformanceTab } from './components/tabs/MarketsPerformanceTab';
 import { VariablesAndFiltersTab } from './components/tabs/VariablesAndFiltersTab';
@@ -650,6 +650,11 @@ export function App() {
     );
   }, [rawMatches, weights, bankroll, activeProfile]);
 
+  // Partidos exclusivos para la pestaña Top Valor (Solo HOY)
+  const todayMatches = useMemo(() => {
+    return matches.filter(m => isMatchToday(m.date));
+  }, [matches]);
+
   useEffect(() => {
     if (matches.length === 0) return;
     const matchById = new Map(matches.map((m) => [m.id, m]));
@@ -788,7 +793,7 @@ export function App() {
   }, [matches, activeProfile]);
 
   useEffect(() => {
-    if (!notificationConfig.enabled || matches.length === 0) return;
+    if (!notificationConfig.enabled || todayMatches.length === 0) return;
 
     const checkScheduleAndSend = async () => {
       const check = evaluateSmartQuotaSchedule(notificationConfig, 10, new Date());
@@ -812,7 +817,7 @@ export function App() {
       try {
         await saveNotificationConfigToFirestore(updatedCfg, currentUserEmail);
         await sendTop2UpcomingToTelegram({
-          matches,
+          matches: todayMatches,
           activeProfile,
           bankroll,
           config: updatedCfg,
@@ -826,7 +831,7 @@ export function App() {
     checkScheduleAndSend();
     const timer = setInterval(checkScheduleAndSend, 30000);
     return () => clearInterval(timer);
-  }, [notificationConfig, matches, activeProfile, bankroll, weights, oddsApiKey, currentUserEmail]);
+  }, [notificationConfig, todayMatches, activeProfile, bankroll, weights, oddsApiKey, currentUserEmail]);
 
   return (
     <CurrencyProvider
@@ -890,7 +895,7 @@ export function App() {
 
         {activeTab === 'top5' && (
           <Top5Tab
-            matches={matches}
+            matches={todayMatches}
             bankroll={bankroll}
             activeProfile={activeProfile}
             isLoading={isLoading}
@@ -965,13 +970,13 @@ export function App() {
         )}
       </main>
 
-      {/* Cloud Sync Modal by Email (Mantiene el nombre del componente pero usa Upstash internamente en App.tsx) */}
+      {/* Cloud Sync Modal by Email */}
       <FirebaseSyncModal
         isOpen={isFirebaseSyncOpen}
         onClose={() => setIsFirebaseSyncOpen(false)}
         currentUserEmail={currentUserEmail}
         onEmailConnected={(email, cloudData) => {
-          localStorage.setItem('user_email', email); // <-- Guarda el correo para Upstash
+          localStorage.setItem('user_email', email);
           setCurrentUserEmail(email);
           if (cloudData) {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
@@ -991,7 +996,7 @@ export function App() {
           }
         }}
         onEmailDisconnected={() => {
-          localStorage.removeItem('user_email'); // <-- Borra el correo al salir
+          localStorage.removeItem('user_email');
           setCurrentUserEmail(null);
         }}
         bankroll={bankroll}
@@ -1007,7 +1012,7 @@ export function App() {
         onClose={() => setIsNotificationsModalOpen(false)}
         config={notificationConfig}
         onSaveConfig={(newCfg) => setNotificationConfig(newCfg)}
-        matches={matches}
+        matches={todayMatches}
         activeProfile={activeProfile}
         bankroll={bankroll}
         weights={weights}

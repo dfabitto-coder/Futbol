@@ -42,6 +42,21 @@ export function isMatchCurrentlyLive(m: Match): boolean {
   ) {
     return false;
   }
+  export function isMatchToday(matchDateStr?: string): boolean {
+  if (!matchDateStr) return false;
+  try {
+    const matchDate = new Date(matchDateStr);
+    const now = new Date();
+    
+    // Comparamos la fecha del partido con la fecha actual en la zona horaria de Bogotá
+    const matchDay = matchDate.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const today = now.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    
+    return matchDay === today;
+  } catch {
+    return false;
+  }
+}
 
   // 2. Verificación por tiempo real (Evita el bug de ESPN de partidos "zombis")
   if (m.date) {

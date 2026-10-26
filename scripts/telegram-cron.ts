@@ -26,6 +26,7 @@ const redis = new Redis({
 // Leer el correo desde los secretos de GitHub
 const MY_EMAIL = process.env.MY_EMAIL || 'default';
 const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
+const USER_DATA_KEY = `${MY_EMAIL}:user_data`; // <-- NUEVA LLAVE EN TIEMPO REAL
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -49,7 +50,7 @@ async function runCloudCron() {
   const startMs = Date.now();
   const forceSend = process.env.FORCE_SEND === 'true';
 
-  // 1. Leer configuración desde UPSTASH usando el correo
+  // 1. Leer configuración de horario desde UPSTASH
   let config: NotificationScheduleConfig = getDefaultNotificationConfig();
   try {
     const savedConfig = await redis.get<NotificationScheduleConfig>(SCHEDULE_KEY);
@@ -57,7 +58,7 @@ async function runCloudCron() {
       config = { ...config, ...savedConfig };
     }
   } catch (err: any) {
-    console.warn('[Cloud Cron] Aviso leyendo Upstash, usando configuración base:', err?.message);
+    console.warn('[Cloud Cron] Aviso leyendo Upstash (Schedule), usando configuración base:', err?.message);
   }
 
   if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -77,16 +78,41 @@ async function runCloudCron() {
   const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
   console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando partidos...`);
 
-  // 3. Analizar partidos
-  const activeProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
-  const bankroll = config.bankroll || DEFAULT_BANKROLL;
-  const weights = config.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+  // 3. Leer datos EN TIEMPO REAL desde user_data (La misma que usa la App)
+  let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
+  let bankroll = config.bankroll || DEFAULT_BANKROLL;
+  
+  try {
+    const userData = await redis.get<any>(USER_DATA_KEY);
+    if (userData) {
+      // Obtener la banca real de la App
+      if (userData.bankroll) {
+        bankroll = userData.bankroll;
+      }
+      // Obtener los perfiles reales de la App
+      if (userData.profiles && Array.isArray(userData.profiles) && userData.profiles.length > 0) {
+        // Buscamos el perfil por defecto (el que editas en la App) o usamos el primero
+        const appProfile = userData.profiles.find((p: any) => p.id === 'profile_default') || userData.profiles[0];
+        if (appProfile) {
+          activeProfile = appProfile;
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData), usando config de schedule:', err?.message);
+  }
+
+  // Sincronizar el objeto config para que `sendTop2...` use los datos reales
+  config.activeProfile = activeProfile;
+  config.bankroll = bankroll;
+
+  const weights = activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
 
   const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
   const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
 
-  // 4. Enviar a Telegram
+  // 4. Enviar a Telegram (usando el perfil y banca en tiempo real)
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
@@ -102,7 +128,7 @@ async function runCloudCron() {
 
   console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks a Chat ID ${config.telegramChatId}.`);
 
-  // 5. Guardar registro en UPSTASH usando el correo
+  // 5. Guardar registro en UPSTASH (en la llave de schedule)
   if (check.slotDedupeKey) {
     const nextSentMap = {
       ...(config.lastSentMap || {}),

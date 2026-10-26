@@ -258,7 +258,7 @@ const isCoreMarketForTopValor = (pick: string): boolean => {
 };
 
 /**
- * Selects the Top N (default 2) Value picks ONLY from matches that have NOT started yet.
+ * Selects the Top N Value picks ONLY from matches that have NOT started yet.
  */
 export function selectTopUpcomingValuePicks(
   matches: Match[],
@@ -448,8 +448,8 @@ export async function sendTelegramHtmlMessage(
 }
 
 /**
- * Analyzes upcoming matches that haven't started yet and sends the Best Value pick
- * INDIVIDUALLY with full details to Telegram.
+ * Analyzes upcoming matches and sends the absolute BEST GREEN pick (Edge >= 4.0%) 
+ * to Telegram. If no green picks exist, it sends a "no picks" message.
  */
 export async function sendTop2UpcomingToTelegram(params: {
   matches: Match[];
@@ -465,15 +465,21 @@ export async function sendTop2UpcomingToTelegram(params: {
 }> {
   const { matches, activeProfile, bankroll, config, slotLabel } = params;
   
-  // Enviamos solo el TOP 1
-  const topPicks = selectTopUpcomingValuePicks(matches, activeProfile, 1);
+  // 1. Obtenemos los mejores candidatos (pedimos 10 para tener margen de búsqueda)
+  const allCandidates = selectTopUpcomingValuePicks(matches, activeProfile, 10);
+  
+  // 2. 🟢 REGLA DEL SEMÁFORO: Filtramos solo los que tienen Edge >= +4.0% (Verde)
+  const greenCandidates = allCandidates.filter(p => p.signal.edgePct >= 4.0);
+  
+  // 3. 🎯 SOLO ENVIAMOS 1: Tomamos únicamente el mejor de los verdes
+  const topPicks = greenCandidates.slice(0, 1);
 
   if (topPicks.length === 0) {
     const infoMsg = [
       `ℹ️ <b>• FUTBOL </b>`,
       `⏰ <b>Horario:</b> ${escapeHtml(slotLabel || 'Manual')} (${escapeHtml(config.timezone)})`,
       ``,
-      `En este momento no se encontraron pronósticos en partidos por iniciar que superen tus filtros globales activos (Edge mín: +${activeProfile.minEdge}%, Cuotas: ${activeProfile.minOdds}-${activeProfile.maxOdds}).`,
+      `En este momento no se encontraron pronósticos en partidos por iniciar que tengan semáforo VERDE (Edge >= +4.0%) y cumplan con tus filtros activos.`,
     ].join('\n');
 
     const res = await sendTelegramHtmlMessage(config.telegramBotToken, config.telegramChatId, infoMsg);

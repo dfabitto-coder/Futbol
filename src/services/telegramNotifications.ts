@@ -366,8 +366,10 @@ export function formatIndividualPickTelegramMessage(params: {
       ? '0.0 u (Sin monto)'
       : `${formatStakeAmount(sig.recommendedStake, currency)} (Kelly 1/4: ${(sig.kellyFraction * 100).toFixed(2)}%)`;
 
+  const titleHeader = totalPicks === 1 ? `🚨 <b>EL MEJOR PICK (TOP 1) • FUTBOL </b>` : `🚨 <b>TOP VALOR #${rank} DE ${totalPicks} • FUTBOL </b>`;
+
   const lines: string[] = [
-    `🚨 <b>TOP VALOR #${rank} DE ${totalPicks} • FUTBOL </b>`,
+    titleHeader,
     slotLabel
       ? `⏰ <b>Horario Programado:</b> ${escapeHtml(slotLabel)} (${escapeHtml(timezone)})`
       : `⚡ <b>Envío Directo Instantáneo</b> (${escapeHtml(timezone)})`,
@@ -446,7 +448,7 @@ export async function sendTelegramHtmlMessage(
 }
 
 /**
- * Analyzes upcoming matches that haven't started yet and sends the Top 2 Value picks
+ * Analyzes upcoming matches that haven't started yet and sends the Best Value pick
  * INDIVIDUALLY with full details to Telegram.
  */
 export async function sendTop2UpcomingToTelegram(params: {
@@ -462,9 +464,11 @@ export async function sendTop2UpcomingToTelegram(params: {
   error?: string;
 }> {
   const { matches, activeProfile, bankroll, config, slotLabel } = params;
-  const top2 = selectTopUpcomingValuePicks(matches, activeProfile, 2);
+  
+  // Enviamos solo el TOP 1
+  const topPicks = selectTopUpcomingValuePicks(matches, activeProfile, 1);
 
-  if (top2.length === 0) {
+  if (topPicks.length === 0) {
     const infoMsg = [
       `ℹ️ <b>• FUTBOL </b>`,
       `⏰ <b>Horario:</b> ${escapeHtml(slotLabel || 'Manual')} (${escapeHtml(config.timezone)})`,
@@ -483,13 +487,13 @@ export async function sendTop2UpcomingToTelegram(params: {
 
   const picksSent: Array<{ matchName: string; selectionName: string; edgePct: number; odds: number }> = [];
 
-  for (let i = 0; i < top2.length; i++) {
-    const item = top2[i];
+  for (let i = 0; i < topPicks.length; i++) {
+    const item = topPicks[i];
     const htmlMessage = formatIndividualPickTelegramMessage({
       match: item.match,
       signal: item.signal,
       rank: i + 1,
-      totalPicks: top2.length,
+      totalPicks: topPicks.length,
       activeProfile,
       bankroll,
       timezone: config.timezone || 'America/Bogota',

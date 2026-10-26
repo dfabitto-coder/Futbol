@@ -50,10 +50,6 @@ export const COUNTRY_TIMEZONES: Array<{ label: string; tz: string; flag: string 
   { label: 'Estados Unidos Pacífico (LA)', tz: 'America/Los_Angeles', flag: '🇺🇸' },
 ];
 
-/**
- * Extracts clean bot token even if user pastes full URL like:
- * https://api.telegram.org/bot8736180052:AAGqIjWCs2stWwZK3BO__Xv3wrOUZwLsbgI/getUpdates
- */
 export function extractTelegramBotToken(rawInput: string): string {
   const trimmed = (rawInput || '').trim();
   if (!trimmed) return DEFAULT_TELEGRAM_BOT_TOKEN;
@@ -91,9 +87,6 @@ export function getDefaultNotificationConfig(): NotificationScheduleConfig {
   };
 }
 
-/**
- * Returns the current date/time parts in the user's configured timezone.
- */
 export function getLocalTimeInTimezone(
   timezone: string,
   referenceDate: Date = new Date()
@@ -159,12 +152,6 @@ export function getLocalTimeInTimezone(
   }
 }
 
-/**
- * Smart Quota Filter (1-second verification):
- * Compares the current time in the user's country against the exact hours saved in Firebase.
- * Matches if the current time is within [scheduledTime, scheduledTime + windowMinutes)
- * and has not been sent yet today.
- */
 export function evaluateSmartQuotaSchedule(
   config: NotificationScheduleConfig,
   windowMinutes: number = 10,
@@ -214,7 +201,6 @@ export function evaluateSmartQuotaSchedule(
     const slotTotalMinutes = slotHour * 60 + slotMin;
     const diff = localTimeInfo.totalMinutes - slotTotalMinutes;
 
-    // Check if current time is at or within `windowMinutes` after the scheduled time
     if (diff >= 0 && diff < windowMinutes) {
       const dedupeKey = `${localTimeInfo.dateKey}_${normalizedSlot}`;
       if (lastSentMap[dedupeKey]) {
@@ -257,9 +243,6 @@ const isCoreMarketForTopValor = (pick: string): boolean => {
   );
 };
 
-/**
- * Selects the Top N Value picks ONLY from matches that have NOT started yet.
- */
 export function selectTopUpcomingValuePicks(
   matches: Match[],
   activeProfile: SearchProfile,
@@ -269,11 +252,18 @@ export function selectTopUpcomingValuePicks(
   const currentObjective: FilterObjective = activeProfile.filterObjective || 'VALUE';
   const allCandidates: Array<{ match: Match; signal: ValueEdgeSignal }> = [];
 
+  // Obtenemos la fecha de HOY en Bogotá
+  const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+
   for (const m of matches) {
     // Strictly only matches that have NOT started yet
     if (m.status !== 'scheduled') continue;
     const kickoffMs = new Date(m.date).getTime();
     if (!isNaN(kickoffMs) && kickoffMs <= nowMs) continue;
+
+    // 🚨 CANDADO: Solo partidos de HOY
+    const matchDateStr = new Date(m.date).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    if (matchDateStr !== todayStr) continue;
 
     if (
       Array.isArray(activeProfile.selectedLeagues) &&
@@ -322,9 +312,6 @@ function formatStakeAmount(amount: number, currency: string = 'COP'): string {
   return `${currency} ${amount.toFixed(2)}`;
 }
 
-/**
- * Formats an individual pick with ALL quantitative details for Telegram (HTML parse_mode).
- */
 export function formatIndividualPickTelegramMessage(params: {
   match: Match;
   signal: ValueEdgeSignal;
@@ -402,9 +389,6 @@ export function formatIndividualPickTelegramMessage(params: {
   return lines.join('\n');
 }
 
-/**
- * Sends a single HTML message to Telegram via the official Bot API.
- */
 export async function sendTelegramHtmlMessage(
   botTokenRaw: string,
   chatIdRaw: string,
@@ -447,10 +431,6 @@ export async function sendTelegramHtmlMessage(
   }
 }
 
-/**
- * Analyzes upcoming matches and sends the absolute BEST GREEN pick 
- * dynamically based on the user's active filters.
- */
 export async function sendTop2UpcomingToTelegram(params: {
   matches: Match[];
   activeProfile: SearchProfile;
@@ -466,17 +446,13 @@ export async function sendTop2UpcomingToTelegram(params: {
   const { matches, activeProfile, bankroll, config, slotLabel } = params;
   const minEdge = activeProfile.minEdge ?? 3.5;
   
-  // 1. Obtenemos los mejores candidatos según los filtros base (pedimos 10 para tener margen)
   const allCandidates = selectTopUpcomingValuePicks(matches, activeProfile, 10);
   
-  // 2. 🟢 REGLA DEL SEMÁFORO DINÁMICO: Filtramos solo los que resulten en VERDE (APOSTAR)
-  // usando exactamente la misma lógica que la UI de la app
   const greenCandidates = allCandidates.filter(p => {
     const tl = getDynamicTrafficLight(p.signal.edgePct, p.signal.modelProb, minEdge, p.signal.isAnomalousEdge);
     return tl.status === 'APOSTAR'; 
   });
   
-  // 3. 🎯 SOLO ENVIAMOS 1: Tomamos únicamente el mejor de los verdes
   const topPicks = greenCandidates.slice(0, 1);
 
   if (topPicks.length === 0) {

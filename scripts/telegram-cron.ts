@@ -13,7 +13,7 @@ import {
   sendTop2UpcomingToTelegram,
 } from '../src/services/telegramNotifications';
 import { fetchMatchesDirectlyFromEspn } from '../src/services/espnDirect';
-import { enrichMatchesWithEngine, evaluateFinishedMatchesAutomatically } from '../src/services/api';
+import { enrichMatchesWithEngine } from '../src/services/api';
 import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
 import { SearchProfile } from '../src/types/football';
@@ -46,9 +46,10 @@ const DEFAULT_CRON_PROFILE: SearchProfile = {
 };
 
 async function runCloudCron() {
+  const startMs = Date.now();
   const forceSend = process.env.FORCE_SEND === 'true';
 
-  // 1. Leer configuración de horario
+  // 1. Leer configuración de horario desde Upstash
   let config: NotificationScheduleConfig = getDefaultNotificationConfig();
   try {
     const savedConfig = await redis.get<NotificationScheduleConfig>(SCHEDULE_KEY);
@@ -60,7 +61,22 @@ async function runCloudCron() {
   if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   if (process.env.TELEGRAM_CHAT_ID) config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
 
-  // 2. Leer datos del usuario (Banca, Perfiles, Historial y Pesos)
+  // 2. Filtro Inteligente (CANDADO DE SEGURIDAD)
+  // Se ejecuta ANTES de llamar a ESPN o a la API de cuotas.
+  const check = evaluateSmartQuotaSchedule(config, 45, new Date());
+  const elapsedFilterMs = Date.now() - startMs;
+
+  if (!check.shouldTrigger && !forceSend) {
+    // Si no es la hora (y no estamos forzando), se apaga en milisegundos.
+    console.log(`[Filtro Inteligente ${elapsedFilterMs}ms] ${check.reason}`);
+    process.exit(0);
+  }
+
+  // 3. Si llegamos hasta aquí, ES LA HORA (o es forzado). Ahora sí gastamos API.
+  const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
+  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Descargando partidos de ESPN...`);
+
+  // Leer datos del usuario
   let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
   let bankroll = config.bankroll || DEFAULT_BANKROLL;
   let userData: any = null;
@@ -78,89 +94,33 @@ async function runCloudCron() {
     console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData):', err?.message);
   }
 
-  // 3. Filtro Inteligente: ¿Es hora de enviar el mensaje?
-  const check = evaluateSmartQuotaSchedule(config, 45, new Date());
-  
-  // 4. Optimización de API: ¿Es hora de evaluar partidos terminados?
-  // Esto se ejecutará cada 3 horas (ej. 12:00, 15:00, 18:00) para no agotar la API.
-  const currentHour = new Date().getHours();
-  const isEvaluationTime = currentHour % 3 === 0; 
-
-  // Si no toca enviar mensaje, ni evaluar, ni es forzado: Nos apagamos sin gastar API.
-  if (!check.shouldTrigger && !isEvaluationTime && !forceSend) {
-    console.log(`[Filtro Inteligente] No es hora de envío ni de evaluación. Apagado en <1s para ahorrar API.`);
-    process.exit(0);
-  }
-
+  const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
-  
-  // 5. Descargar partidos (Solo si llegamos hasta aquí)
-  console.log('[Cloud Cron] Descargando partidos oficiales de ESPN...');
+
+  // 4. Descargar partidos
   const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
-  
-  // 6. Evaluar partidos terminados automáticamente
-  if (userData && (isEvaluationTime || forceSend)) {
-    console.log('[Cloud Cron] Evaluando partidos finalizados y actualizando historial...');
-    const previousRecords = userData.records || [];
-    const currentWeights = userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
-    
-    const autoEval = evaluateFinishedMatchesAutomatically(
-      rawMatches,
-      previousRecords,
-      currentWeights,
-      bankroll,
-      activeProfile
-    );
+  const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
 
-    if (autoEval.newEvaluations.length > 0 || autoEval.newVersionRecord) {
-      console.log(`[Cloud Cron] Se evaluaron ${autoEval.newEvaluations.length} partidos nuevos. Guardando en Upstash...`);
-      
-      userData.records = [...autoEval.newEvaluations, ...previousRecords];
-      userData.weights = autoEval.updatedWeights;
-      
-      if (autoEval.newVersionRecord) {
-        userData.versions = [autoEval.newVersionRecord, ...(userData.versions || [])];
-      }
-      if (autoEval.newAuditLogs.length > 0) {
-        userData.auditLog = [...autoEval.newAuditLogs, ...(userData.auditLog || [])];
-      }
+  // 5. Enviar a Telegram
+  const sendResult = await sendTop2UpcomingToTelegram({
+    matches: enrichedMatches,
+    activeProfile,
+    bankroll,
+    config,
+    slotLabel,
+  });
 
-      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
-    } else {
-      console.log('[Cloud Cron] No hay partidos nuevos terminados para evaluar.');
-    }
+  if (!sendResult.ok) {
+    console.error('[Telegram Error]', sendResult.error);
+    process.exit(1);
   }
 
-  // 7. Enviar mensaje a Telegram (Solo si es la hora)
-  if (check.shouldTrigger || forceSend) {
-    const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
-    console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
+  console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks.`);
 
-    const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
-    const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
-
-    const sendResult = await sendTop2UpcomingToTelegram({
-      matches: enrichedMatches,
-      activeProfile,
-      bankroll,
-      config,
-      slotLabel,
-    });
-
-    if (!sendResult.ok) {
-      console.error('[Telegram Error]', sendResult.error);
-      process.exit(1);
-    }
-
-    console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks.`);
-
-    // Guardar registro para no duplicar envío en la misma ventana
-    if (check.slotDedupeKey) {
-      config.lastSentMap = { ...(config.lastSentMap || {}), [check.slotDedupeKey]: new Date().toISOString() };
-      await redis.set(SCHEDULE_KEY, JSON.stringify(config));
-    }
-  } else {
-    console.log(`[Cloud Cron] Evaluación completada. No es hora de envío a Telegram.`);
+  // 6. Guardar registro para bloquear doble envío
+  if (check.slotDedupeKey) {
+    config.lastSentMap = { ...(config.lastSentMap || {}), [check.slotDedupeKey]: new Date().toISOString() };
+    await redis.set(SCHEDULE_KEY, JSON.stringify(config));
   }
 
   process.exit(0);

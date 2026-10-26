@@ -448,8 +448,8 @@ export async function sendTelegramHtmlMessage(
 }
 
 /**
- * Analyzes upcoming matches and sends the absolute BEST GREEN pick (Edge >= 4.0%) 
- * to Telegram. If no green picks exist, it sends a "no picks" message.
+ * Analyzes upcoming matches and sends the absolute BEST GREEN pick 
+ * dynamically based on the user's active filters.
  */
 export async function sendTop2UpcomingToTelegram(params: {
   matches: Match[];
@@ -464,12 +464,17 @@ export async function sendTop2UpcomingToTelegram(params: {
   error?: string;
 }> {
   const { matches, activeProfile, bankroll, config, slotLabel } = params;
+  const minEdge = activeProfile.minEdge ?? 3.5;
   
-  // 1. Obtenemos los mejores candidatos (pedimos 10 para tener margen de búsqueda)
+  // 1. Obtenemos los mejores candidatos según los filtros base (pedimos 10 para tener margen)
   const allCandidates = selectTopUpcomingValuePicks(matches, activeProfile, 10);
   
-  // 2. 🟢 REGLA DEL SEMÁFORO: Filtramos solo los que tienen Edge >= +4.0% (Verde)
-  const greenCandidates = allCandidates.filter(p => p.signal.edgePct >= 4.0);
+  // 2. 🟢 REGLA DEL SEMÁFORO DINÁMICO: Filtramos solo los que resulten en VERDE (APOSTAR)
+  // usando exactamente la misma lógica que la UI de la app
+  const greenCandidates = allCandidates.filter(p => {
+    const tl = getDynamicTrafficLight(p.signal.edgePct, p.signal.modelProb, minEdge, p.signal.isAnomalousEdge);
+    return tl.status === 'APOSTAR'; 
+  });
   
   // 3. 🎯 SOLO ENVIAMOS 1: Tomamos únicamente el mejor de los verdes
   const topPicks = greenCandidates.slice(0, 1);
@@ -479,7 +484,7 @@ export async function sendTop2UpcomingToTelegram(params: {
       `ℹ️ <b>• FUTBOL </b>`,
       `⏰ <b>Horario:</b> ${escapeHtml(slotLabel || 'Manual')} (${escapeHtml(config.timezone)})`,
       ``,
-      `En este momento no se encontraron pronósticos en partidos por iniciar que tengan semáforo VERDE (Edge >= +4.0%) y cumplan con tus filtros activos.`,
+      `En este momento no se encontraron pronósticos en partidos por iniciar que tengan semáforo VERDE (🟢 APOSTAR) bajo tus filtros activos (Edge mín: +${minEdge}%).`,
     ].join('\n');
 
     const res = await sendTelegramHtmlMessage(config.telegramBotToken, config.telegramChatId, infoMsg);

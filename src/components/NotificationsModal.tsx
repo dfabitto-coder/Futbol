@@ -123,7 +123,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   );
 
   const upcomingTop2Preview = useMemo(
-    () => selectTopUpcomingValuePicks(matches, activeProfile, 2),
+    () => selectTopUpcomingValuePicks(matches, activeProfile, 1),
     [matches, activeProfile]
   );
 
@@ -497,7 +497,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
                   <Sparkles className="w-3 h-3 text-emerald-500" />
-                  <span>Vista previa: Próximos 2 Picks de Top Valor (Partidos no iniciados)</span>
+                  <span>"Vista previa: El Mejor Pick de Top Valor (Top 1)". (Partidos no iniciados)</span>
                 </span>
                 <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">
                   {upcomingTop2Preview.length} listos

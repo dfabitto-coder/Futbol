@@ -42,21 +42,6 @@ export function isMatchCurrentlyLive(m: Match): boolean {
   ) {
     return false;
   }
-  export function isMatchToday(matchDateStr?: string): boolean {
-  if (!matchDateStr) return false;
-  try {
-    const matchDate = new Date(matchDateStr);
-    const now = new Date();
-    
-    // Comparamos la fecha del partido con la fecha actual en la zona horaria de Bogotá
-    const matchDay = matchDate.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
-    const today = now.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
-    
-    return matchDay === today;
-  } catch {
-    return false;
-  }
-}
 
   // 2. Verificación por tiempo real (Evita el bug de ESPN de partidos "zombis")
   if (m.date) {
@@ -102,6 +87,24 @@ export function isMatchCurrentlyLive(m: Match): boolean {
   return false;
 }
 
+/**
+ * Determines if a match is scheduled for TODAY (based on Bogota timezone).
+ */
+export function isMatchToday(matchDateStr?: string): boolean {
+  if (!matchDateStr) return false;
+  try {
+    const matchDate = new Date(matchDateStr);
+    const now = new Date();
+    
+    const matchDay = matchDate.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const today = now.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    
+    return matchDay === today;
+  } catch {
+    return false;
+  }
+}
+
 interface MatchesTabProps {
   matches: Match[];
   selectedLeague: LeagueId | 'all';
@@ -124,7 +127,8 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   const activeProfile = filterCtx?.activeProfile || propProfile;
   const globalMinEdge = filterCtx?.minEdge ?? activeProfile?.minEdge ?? 2.5;
 
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'SCHEDULED' | 'FINISHED'>('ALL');
+  // Añadimos 'TODAY' a los tipos de filtro
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'TODAY' | 'LIVE' | 'SCHEDULED' | 'FINISHED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
 
@@ -201,6 +205,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
   });
 
   const countAll = leagueAndSearchFiltered.length;
+  const countToday = leagueAndSearchFiltered.filter((m) => isMatchToday(m.date)).length;
   const countLive = leagueAndSearchFiltered.filter((m) => isMatchCurrentlyLive(m)).length;
   const countScheduled = leagueAndSearchFiltered.filter(
     (m) => !isMatchCurrentlyLive(m) && m.status !== 'finished'
@@ -212,6 +217,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
     const isFinished = m.status === 'finished';
     const isUpcoming = !liveNow && !isFinished;
 
+    if (statusFilter === 'TODAY') return isMatchToday(m.date);
     if (statusFilter === 'LIVE') return liveNow;
     if (statusFilter === 'SCHEDULED') return isUpcoming;
     if (statusFilter === 'FINISHED') return isFinished;
@@ -270,7 +276,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
             </span>
           </div>
           <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 w-fit">
-            Mostrando: {filtered.length} de {countAll} partidos ({countLive} en vivo • {countScheduled} próximos • {countFinished} finalizados)
+            Mostrando: {filtered.length} de {countAll} partidos ({countToday} hoy • {countLive} en vivo • {countScheduled} próximos)
           </span>
         </div>
 
@@ -278,6 +284,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               { id: 'ALL', label: `Todos (${countAll})` },
+              { id: 'TODAY', label: `📅 Hoy (${countToday})` },
               { id: 'LIVE', label: `En Directo (${countLive})` },
               { id: 'SCHEDULED', label: `Próximos (${countScheduled})` },
               { id: 'FINISHED', label: `Finalizados (${countFinished})` },
@@ -383,7 +390,9 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
       ) : filtered.length === 0 ? (
         <div className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 text-center space-y-2 shadow-xs">
           <p className="text-xs font-bold text-slate-900 dark:text-white">
-            {statusFilter === 'LIVE'
+            {statusFilter === 'TODAY'
+              ? 'No hay partidos programados para hoy en esta liga específica.'
+              : statusFilter === 'LIVE'
               ? 'No hay partidos en directo en este instante para el filtro seleccionado.'
               : statusFilter === 'SCHEDULED'
               ? 'No hay próximos partidos programados en esta liga específica.'

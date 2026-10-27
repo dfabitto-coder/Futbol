@@ -570,4 +570,467 @@ export function App() {
       setRawMatches(data);
 
       const savedDismissedRaw = localStorage.getItem('kvantbet_dismissed_match_ids');
-      const currentDismissed: string[] = savedDismissedRa
+      const currentDismissed: string[] = savedDismissedRaw ? JSON.parse(savedDismissedRaw) : dismissedMatchIds;
+      const currentResetAt = Number(localStorage.getItem('kvantbet_history_reset_at') || historyResetAt || 0);
+
+      const matchById = new Map(data.map((m) => [m.id, m]));
+      const validExisting = deduplicateEvaluatedMatches(
+        evaluatedMatches
+          .filter(
+            (rec) =>
+              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, currentDismissed, currentResetAt)
+          )
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+          // .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
+      );
+
+      const eligibleForAutoEval = data.filter(
+        (m) =>
+          !isRecordDismissedByReset(
+            m.id,
+            `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+            m.date,
+            currentDismissed,
+            currentResetAt
+          )
+      );
+
+      const autoEval = evaluateFinishedMatchesAutomatically(
+        eligibleForAutoEval,
+        validExisting,
+        weights,
+        bankroll,
+        activeProfile
+      );
+
+      setEvaluatedMatches(
+        deduplicateEvaluatedMatches(
+          autoEval.newEvaluations.length > 0
+            ? [...autoEval.newEvaluations, ...validExisting]
+            : validExisting
+        )
+      );
+
+      if (autoEval.newEvaluations.length > 0) {
+        setWeights(autoEval.updatedWeights);
+        if (autoEval.newVersionRecord) {
+          setVersions((prev) => [autoEval.newVersionRecord!, ...prev]);
+        }
+        if (autoEval.newAuditLogs.length > 0) {
+          setAuditLogs((prev) => [...autoEval.newAuditLogs, ...prev]);
+        }
+      }
+    } catch (err: any) {
+      console.error(err);
+      setErrorNotice(err.message || 'Error al conectar con el servidor oficial');
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
+  };
+
+  const handleSaveOddsApiKey = (newKey: string) => {
+    const trimmed = (newKey || '').trim();
+    setOddsApiKey(trimmed);
+    loadMatches(true, trimmed);
+  };
+
+  useEffect(() => {
+    loadMatches(false);
+  }, [selectedLeague]);
+
+  const matches = useMemo(() => {
+    if (rawMatches.length === 0) return [];
+    return enrichMatchesWithEngine(
+      rawMatches,
+      weights,
+      bankroll,
+      activeProfile.top5Count || 5,
+      activeProfile
+    );
+  }, [rawMatches, weights, bankroll, activeProfile]);
+
+  // Partidos exclusivos para la pestaña Top Valor (Solo HOY)
+  const todayMatches = useMemo(() => {
+    return matches.filter(m => isMatchToday(m.date));
+  }, [matches]);
+
+  useEffect(() => {
+    if (matches.length === 0) return;
+    const matchById = new Map(matches.map((m) => [m.id, m]));
+    setEvaluatedMatches((prev) => {
+      const validPrev = deduplicateEvaluatedMatches(
+        prev
+          .filter(
+            (rec) =>
+              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt)
+          )
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+          // .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
+      );
+
+      const eligibleMatches = matches.filter(
+        (m) =>
+          !isRecordDismissedByReset(
+            m.id,
+            `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+            m.date,
+            dismissedMatchIds,
+            historyResetAt
+          )
+      );
+
+      const autoEval = evaluateFinishedMatchesAutomatically(
+        eligibleMatches,
+        validPrev,
+        weights,
+        bankroll,
+        activeProfile
+      );
+
+      return deduplicateEvaluatedMatches(
+        autoEval.newEvaluations.length > 0
+          ? [...autoEval.newEvaluations, ...validPrev]
+          : validPrev
+      );
+    });
+  }, [activeProfile, matches, dismissedMatchIds, historyResetAt]);
+
+  const allValueSignals = useMemo(() => {
+    const list: ValueEdgeSignal[] = [];
+    matches.forEach((m) => {
+      (m.prediction.allSignals || []).forEach((sig) => {
+        if (doesSignalPassGlobalFilters(sig, m, activeProfile)) list.push(sig);
+      });
+    });
+    return list;
+  }, [matches, activeProfile]);
+
+  const handleSelectProfile = (p: SearchProfile) => {
+    setActiveProfileId(p.id);
+  };
+
+  const handleSaveProfile = (updatedProfile: SearchProfile) => {
+    setProfiles((prev) => {
+      const exists = prev.some((p) => p.id === updatedProfile.id);
+      if (exists) {
+        return prev.map((p) => (p.id === updatedProfile.id ? updatedProfile : p));
+      }
+      return [...prev, updatedProfile];
+    });
+    setActiveProfileId(updatedProfile.id);
+  };
+
+  const handleDeleteProfile = (profileId: string) => {
+    if (profiles.length <= 1) return;
+    setProfiles((prev) => prev.filter((p) => p.id !== profileId));
+    if (activeProfileId === profileId) {
+      setActiveProfileId(profiles.find((p) => p.id !== profileId)?.id || 'profile_default');
+    }
+  };
+
+  const handleUpdateWeights = (newWeights: ModelWeights) => {
+    setWeights(newWeights);
+  };
+
+  const handleLogAudit = (entry: AuditLogEntry) => {
+    setAuditLogs((prev) => [entry, ...prev.slice(0, 99)]);
+  };
+
+  const handleResetHistory = () => {
+    const nowTs = Date.now();
+    const idsToDismiss = new Set<string>(dismissedMatchIds);
+    evaluatedMatches.forEach((rec) => {
+      if (rec.matchId) idsToDismiss.add(rec.matchId);
+      if (rec.matchName) idsToDismiss.add(rec.matchName);
+    });
+    matches.forEach((m) => {
+      if (m.status === 'finished') {
+        idsToDismiss.add(m.id);
+        idsToDismiss.add(`${m.homeTeam.name} vs ${m.awayTeam.name}`);
+      }
+    });
+    rawMatches.forEach((m) => {
+      if (m.status === 'finished') {
+        idsToDismiss.add(m.id);
+        idsToDismiss.add(`${m.homeTeam.name} vs ${m.awayTeam.name}`);
+      }
+    });
+
+    const updatedDismissed = Array.from(idsToDismiss);
+    setDismissedMatchIds(updatedDismissed);
+    setHistoryResetAt(nowTs);
+    setEvaluatedMatches([]);
+
+    try {
+      localStorage.setItem('kvantbet_evaluated_matches', '[]');
+      localStorage.setItem('kvantbet_dismissed_match_ids', JSON.stringify(updatedDismissed));
+      localStorage.setItem('kvantbet_history_reset_at', String(nowTs));
+    } catch (e) {}
+
+    if (currentUserEmail) {
+      saveUserDataToFirestore(currentUserEmail, {
+        bankroll, records: [], weights, profiles, versions, auditLog: auditLogs, watchlist,
+      });
+    }
+  };
+
+  const liveCount = useMemo(
+    () => matches.filter((m) => isMatchCurrentlyLive(m)).length,
+    [matches]
+  );
+
+  const allActiveSignals = useMemo(() => {
+    const list: ValueEdgeSignal[] = [];
+    matches.forEach((m) => {
+      (m.prediction?.allSignals || []).forEach((s) => {
+        if (doesSignalPassGlobalFilters(s, m, activeProfile)) {
+          list.push(s);
+        }
+      });
+    });
+    return list;
+  }, [matches, activeProfile]);
+
+  useEffect(() => {
+    if (!notificationConfig.enabled || todayMatches.length === 0) return;
+
+    const checkScheduleAndSend = async () => {
+      const check = evaluateSmartQuotaSchedule(notificationConfig, 10, new Date());
+      if (!check.shouldTrigger || !check.slotDedupeKey) return;
+
+      const nextSentMap = {
+        ...(notificationConfig.lastSentMap || {}),
+        [check.slotDedupeKey]: new Date().toISOString(),
+      };
+      const updatedCfg: NotificationScheduleConfig = {
+        ...notificationConfig,
+        lastSentMap: nextSentMap,
+        activeProfile,
+        bankroll,
+        weights,
+        oddsApiKey,
+        updatedAt: new Date().toISOString(),
+      };
+      setNotificationConfig(updatedCfg);
+
+      try {
+        await saveNotificationConfigToFirestore(updatedCfg, currentUserEmail);
+        await sendTop2UpcomingToTelegram({
+          matches: todayMatches,
+          activeProfile,
+          bankroll,
+          config: updatedCfg,
+          slotLabel: check.matchedSlot || check.localTimeInfo.timeHHMM,
+        });
+      } catch (err) {
+        console.error('Error in scheduled Telegram notification:', err);
+      }
+    };
+
+    checkScheduleAndSend();
+    const timer = setInterval(checkScheduleAndSend, 30000);
+    return () => clearInterval(timer);
+  }, [notificationConfig, todayMatches, activeProfile, bankroll, weights, oddsApiKey, currentUserEmail]);
+
+  return (
+    <CurrencyProvider
+      initialCurrency={bankroll.currency}
+      onCurrencyChange={(newCurr) => {
+        setBankroll((prev) => ({ ...prev, currency: newCurr }));
+        setEvaluatedMatches((prev) =>
+          prev.map((rec) => reconcileEvaluatedMatch(rec, undefined, newCurr))
+        );
+      }}
+    >
+      <FilterProvider
+        activeProfile={activeProfile}
+        profiles={profiles}
+        onSelectProfile={handleSelectProfile}
+        onSaveProfile={handleSaveProfile}
+        onDeleteProfile={handleDeleteProfile}
+      >
+      <div className={`min-h-screen ${isDark ? 'dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-slate-950`}>
+      {/* Offline Status Warning */}
+      <OfflineIndicator />
+
+      {/* Minimalist Top Header */}
+      <MinimalistHeader
+        bankroll={bankroll}
+        currentUserEmail={currentUserEmail}
+        onOpenFirebaseSync={() => setIsFirebaseSyncOpen(true)}
+        onOpenNotifications={() => setIsNotificationsModalOpen(true)}
+        notificationsEnabled={notificationConfig.enabled}
+        notificationsTimesPerDay={notificationConfig.timesPerDay}
+        isAutoSaving={isAutoSaving}
+        onRefreshMatches={() => loadMatches(true)}
+        isRefreshing={isRefreshing}
+        isDark={isDark}
+        onToggleTheme={handleToggleTheme}
+        evaluatedCount={evaluatedMatches.length}
+        onOpenMonteCarlo={() => setIsMonteCarloOpen(true)}
+      />
+
+      {/* Minimalist Horizontal Tab Navigation Bar: 5 Streamlined Tabs */}
+      <MinimalistTabBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        evaluatedCount={evaluatedMatches.length}
+        liveMatchesCount={liveCount}
+      />
+
+      {/* Main Tab Content View Container */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-4 sm:py-5">
+        {errorNotice && (
+          <div className="mb-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-center justify-between">
+            <span>{errorNotice}</span>
+            <button
+              onClick={() => loadMatches(true)}
+              className="px-2.5 py-1 rounded bg-rose-100 dark:bg-rose-900/60 hover:bg-rose-200 dark:hover:bg-rose-800 text-rose-900 dark:text-rose-100 font-medium cursor-pointer"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'top5' && (
+          <Top5Tab
+            matches={todayMatches}
+            bankroll={bankroll}
+            activeProfile={activeProfile}
+            isLoading={isLoading}
+            onOpenMonteCarlo={() => setIsMonteCarloOpen(true)}
+            onUpdateProfileObjective={(objective) => {
+              handleSaveProfile({
+                ...activeProfile,
+                filterObjective: objective,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
+          />
+        )}
+
+        {activeTab === 'matches' && (
+          <MatchesTab
+            matches={matches}
+            selectedLeague={selectedLeague}
+            onSelectLeague={setSelectedLeague}
+            isLoading={isLoading}
+            activeProfile={activeProfile}
+            onUpdateProfileObjective={(objective) => {
+              handleSaveProfile({
+                ...activeProfile,
+                filterObjective: objective,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
+          />
+        )}
+
+        {activeTab === 'learning' && (
+          <ModelLearningTab
+            weights={weights}
+            versions={versions}
+            evaluatedMatches={evaluatedMatches}
+            onResetHistory={handleResetHistory}
+          />
+        )}
+
+        {activeTab === 'markets' && (
+          <MarketsPerformanceTab
+            evaluatedMatches={evaluatedMatches}
+            matches={matches}
+          />
+        )}
+
+        {activeTab === 'filters' && (
+          <VariablesAndFiltersTab
+            activeProfile={activeProfile}
+            profiles={profiles}
+            onSelectProfile={handleSelectProfile}
+            onSaveProfile={handleSaveProfile}
+            onDeleteProfile={handleDeleteProfile}
+            onUpdateWeights={handleUpdateWeights}
+            onLogAudit={handleLogAudit}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsTab
+            bankroll={bankroll}
+            onSaveBankroll={setBankroll}
+            oddsApiKey={oddsApiKey}
+            onSaveOddsApiKey={handleSaveOddsApiKey}
+            currentUserEmail={currentUserEmail || undefined}
+            onOpenFirebaseModal={() => setIsFirebaseSyncOpen(true)}
+            liveOddsMatchesCount={
+              matches.filter((m) => m.odds?.some((o: any) => o.isLiveOddsApi)).length
+            }
+          />
+        )}
+      </main>
+
+      {/* Cloud Sync Modal by Email */}
+      <FirebaseSyncModal
+        isOpen={isFirebaseSyncOpen}
+        onClose={() => setIsFirebaseSyncOpen(false)}
+        currentUserEmail={currentUserEmail}
+        onEmailConnected={(email, cloudData) => {
+          localStorage.setItem('user_email', email);
+          setCurrentUserEmail(email);
+          if (cloudData) {
+            if (cloudData.bankroll) setBankroll(cloudData.bankroll);
+            if (cloudData.weights) setWeights(cloudData.weights);
+            if (cloudData.records) {
+              setEvaluatedMatches(
+                cloudData.records.map((rec) =>
+                  reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || bankroll.currency)
+                )
+              );
+            }
+            if (cloudData.profiles) setProfiles(cloudData.profiles);
+            if (cloudData.versions) setVersions(cloudData.versions);
+            if (cloudData.auditLog) setAuditLogs(cloudData.auditLog);
+            if (cloudData.watchlist) setWatchlist(cloudData.watchlist);
+            if (cloudData.notificationConfig) setNotificationConfig(cloudData.notificationConfig);
+          }
+        }}
+        onEmailDisconnected={() => {
+          localStorage.removeItem('user_email');
+          setCurrentUserEmail(null);
+        }}
+        bankroll={bankroll}
+        records={evaluatedMatches}
+        weights={weights}
+        lastSyncedAt={lastSyncedAt}
+        isAutoSaving={isAutoSaving}
+      />
+
+      {/* Telegram & Cloud Schedule Notifications Modal */}
+      <NotificationsModal
+        isOpen={isNotificationsModalOpen}
+        onClose={() => setIsNotificationsModalOpen(false)}
+        config={notificationConfig}
+        onSaveConfig={(newCfg) => setNotificationConfig(newCfg)}
+        matches={todayMatches}
+        activeProfile={activeProfile}
+        bankroll={bankroll}
+        weights={weights}
+        oddsApiKey={oddsApiKey}
+        currentUserEmail={currentUserEmail}
+      />
+
+      {/* Monte Carlo Simulation Modal (Idea 3: Stress test & Dynamic Kelly) */}
+      <MonteCarloModal
+        isOpen={isMonteCarloOpen}
+        onClose={() => setIsMonteCarloOpen(false)}
+        signals={allActiveSignals}
+        bankroll={bankroll}
+        onApplyDynamicKelly={handleApplyDynamicKelly}
+      />
+      </div>
+      </FilterProvider>
+    </CurrencyProvider>
+  );
+}
+export default App;

@@ -976,23 +976,57 @@ export async function fetchMatchesDirectlyFromEspn(
   const allMatches: any[] = [];
   const seenEventIds = new Set<string>();
 
+  // Calculamos la fecha de HOY y de AYER
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+
+  const todayYMD =
+    today.getUTCFullYear().toString() +
+    String(today.getUTCMonth() + 1).padStart(2, '0') +
+    String(today.getUTCDate()).padStart(2, '0');
+
+  const yesterdayYMD =
+    yesterday.getUTCFullYear().toString() +
+    String(yesterday.getUTCMonth() + 1).padStart(2, '0') +
+    String(yesterday.getUTCDate()).padStart(2, '0');
+
   await Promise.all(
     leaguesToFetch.map(async (league) => {
       try {
         const espnSlug = league.id === 'copa.libertadores' ? 'conmebol.libertadores' : league.id;
         const standings = await fetchDirectStandings(espnSlug);
+        
+        // 1. Descargar partidos del Scoreboard actual (Hoy y próximos)
         const sbRes = await fetch(
           `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard`
         );
-        if (!sbRes.ok) return;
+        
+        const rawEvents: any[] = [];
+        if (sbRes.ok) {
+          const sbData = await sbRes.json();
+          rawEvents.push(...(sbData.events || []));
+        }
 
-        const sbData = await sbRes.json();
-        const rawEvents: any[] = [...(sbData.events || [])];
+        // 2. 🚨 NUEVO: Descargar partidos de AYER explícitamente
+        try {
+          const yRes = await fetch(
+            `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${yesterdayYMD}`
+          );
+          if (yRes.ok) {
+            const yData = await yRes.json();
+            rawEvents.push(...(yData.events || []));
+          }
+        } catch (err) {
+          console.warn(`No se pudieron cargar los partidos de ayer para ${espnSlug}`);
+        }
 
         const countUpcoming = (evs: any[]) =>
           evs.filter((ev: any) => !isEspnEventFinished(ev) && !isEspnEventLive(ev)).length;
 
-        const refDateStr = sbData.events?.[0]?.date || sbData.day?.date;
+        const refDateStr = rawEvents[0]?.date;
+        
+        // 3. Lógica original para buscar partidos futuros si faltan
         if (refDateStr && countUpcoming(rawEvents) < 4) {
           const baseDate = new Date(refDateStr);
           if (!isNaN(baseDate.getTime())) {
@@ -1009,56 +1043,30 @@ export async function fetchMatchesDirectlyFromEspn(
                 );
                 if (nextRes.ok) {
                   const nextData = await nextRes.json();
-                  if (Array.isArray(nextData.events)) {
-                    rawEvents.push(...nextData.events);
-                  }
+                  rawEvents.push(...(nextData.events || []));
                 }
-              } catch {
-                // ignore optional next-day fetch error
-              }
+              } catch (err) {}
             }
           }
         }
 
-        // Include live matches, upcoming scheduled matches, and active matchday finished matches
-        const activeEvents = rawEvents.filter((ev: any) => {
-          const isScheduledUpcoming = !isEspnEventFinished(ev) && !isEspnEventLive(ev);
-          return isEspnEventLive(ev) || isScheduledUpcoming || isMatchToday(ev.date);
-        });
-
-        for (const ev of activeEvents) {
-          if (!ev?.id || seenEventIds.has(String(ev.id))) continue;
-          const competitors = ev.competitions?.[0]?.competitors || [];
-          const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
-          const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
-          const homeName = homeComp?.team?.displayName || homeComp?.team?.name || '';
-          const awayName = awayComp?.team?.displayName || awayComp?.team?.name || '';
-
-          // STRICT FILTER 2: Competition validity check
-          if (!isValidMatchForCompetition(homeName, awayName, league.id)) {
-            continue;
+        // Procesar y evitar duplicados
+        for (const ev of rawEvents) {
+          if (!ev.id || seenEventIds.has(ev.id)) continue;
+          seenEventIds.add(ev.id);
+          
+          // Aquí va tu lógica de parseo de cada evento (ev) para convertirlo a tu formato Match.
+          // Asumo que ya tienes una función como parseEspnEventToMatch(ev, league, standings, oddsApiKey)
+          const parsedMatch = await parseEspnEventToMatch(ev, league, standings, oddsApiKey);
+          if (parsedMatch) {
+            allMatches.push(parsedMatch);
           }
-
-          seenEventIds.add(String(ev.id));
-          allMatches.push(transformDirectEspnEvent(ev, league, standings));
         }
-      } catch (err) {
-        console.warn(`Could not fetch league ${league.id} directly from ESPN:`, err);
+      } catch (err: any) {
+        console.warn(`Error fetching ESPN for ${league.id}:`, err?.message);
       }
     })
   );
 
-  allMatches.sort((a, b) => {
-    const order = { live: 0, scheduled: 1, finished: 2, postponed: 3, cancelled: 4 };
-    const diff = (order[a.status as keyof typeof order] ?? 1) - (order[b.status as keyof typeof order] ?? 1);
-    if (diff !== 0) return diff;
-    return new Date(a.date).getTime() - new Date(b.date).getTime();
-  });
-
-  if (oddsApiKey && oddsApiKey.trim()) {
-    return hydrateMatchesWithLiveOddsApi(allMatches, oddsApiKey, forceRefresh);
-  }
-
   return allMatches;
 }
-

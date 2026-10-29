@@ -640,15 +640,56 @@ export function App() {
   }, [selectedLeague]);
 
   const matches = useMemo(() => {
-    if (rawMatches.length === 0) return [];
-    return enrichMatchesWithEngine(
+    // 1. Procesar los partidos que vienen de ESPN (en vivo y próximos)
+    const espnEnriched = enrichMatchesWithEngine(
       rawMatches,
       weights,
       bankroll,
       activeProfile.top5Count || 5,
       activeProfile
     );
-  }, [rawMatches, weights, bankroll, activeProfile]);
+
+    // 2. Convertir los partidos del historial (evaluatedMatches) al formato Match
+    const historyAsMatches: Match[] = evaluatedMatches.map((rec) => {
+      // Si el partido ya está en la lista de ESPN, usamos ese para no duplicar
+      const existingEspnMatch = espnEnriched.find((m) => m.id === rec.matchId);
+      if (existingEspnMatch) return existingEspnMatch;
+
+      // Si no está en ESPN (porque es de hace días), lo reconstruimos desde el historial
+      return {
+        id: rec.matchId || rec.id,
+        date: rec.date || new Date().toISOString(),
+        status: 'finished',
+        leagueId: 'all',
+        leagueName: rec.leagueName || 'Historial',
+        homeTeam: { name: rec.matchName?.split(' vs ')[0] || 'Local', logo: '' },
+        awayTeam: { name: rec.matchName?.split(' vs ')[1] || 'Visitante', logo: '' },
+        homeScore: rec.matchStats?.homeGoals ?? 0,
+        awayScore: rec.matchStats?.awayGoals ?? 0,
+        prediction: {
+          allSignals: rec.allMarketEvaluations?.map(ev => ({
+             pick: ev.pick,
+             marketName: ev.marketLabel,
+             selectionName: ev.selectionName,
+             modelProb: ev.modelProb,
+             bestOdds: ev.odds,
+             edgePct: ev.edgePct,
+          })) || []
+        }
+      } as unknown as Match;
+    });
+
+    // 3. Fusionar ambas listas y eliminar duplicados por ID
+    const allMatchesMap = new Map<string, Match>();
+    
+    // Primero metemos el historial (los viejos)
+    historyAsMatches.forEach(m => allMatchesMap.set(m.id, m));
+    // Luego metemos los de ESPN (los de hoy y en vivo, que sobrescribirán si hay duplicados)
+    espnEnriched.forEach(m => allMatchesMap.set(m.id, m));
+
+    return Array.from(allMatchesMap.values());
+  }, [rawMatches, weights, bankroll, activeProfile, evaluatedMatches]);
+}, [rawMatches, weights, bankroll, activeProfile]);
 
   // Partidos exclusivos para la pestaña Top Valor (Solo HOY)
   const todayMatches = useMemo(() => {

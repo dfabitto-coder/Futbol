@@ -13,7 +13,7 @@ import {
   sendTop2UpcomingToTelegram,
 } from '../src/services/telegramNotifications';
 import { fetchMatchesDirectlyFromEspn } from '../src/services/espnDirect';
-import { enrichMatchesWithEngine, evaluateFinishedMatchesAutomatically } from '../src/services/api'; // <-- IMPORTANTE
+import { enrichMatchesWithEngine, evaluateFinishedMatchesAutomatically } from '../src/services/api';
 import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
 import { SearchProfile } from '../src/types/football';
@@ -60,7 +60,7 @@ async function runCloudCron() {
   if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   if (process.env.TELEGRAM_CHAT_ID) config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
 
-  // 2. Leer datos del usuario (Banca, Perfiles, Historial y Pesos)
+  // 2. Leer datos del usuario
   let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
   let bankroll = config.bankroll || DEFAULT_BANKROLL;
   let userData: any = null;
@@ -78,18 +78,23 @@ async function runCloudCron() {
     console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData):', err?.message);
   }
 
-  // 3. BUSCAR PARTIDOS Y EVALUAR TERMINADOS AUTOMÁTICAMENTE
+  // 3. BUSCAR PARTIDOS Y ENRIQUECERLOS
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
   const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
   
-  // 🚨 AQUÍ ESTÁ LA MAGIA DEL ARCHIVADOR 🚨
+  const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+  
+  // 🚨 AQUÍ ESTÁ LA CORRECCIÓN: Enriquecemos los partidos ANTES de evaluarlos
+  const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
+
+  // 4. EVALUAR TERMINADOS
   if (userData) {
     console.log('[Cloud Cron] Evaluando partidos finalizados y actualizando historial...');
     const previousRecords = userData.records || [];
     const currentWeights = userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
     
     const autoEval = evaluateFinishedMatchesAutomatically(
-      rawMatches,
+      enrichedMatches, // <-- AHORA LE PASAMOS LOS DATOS ENRIQUECIDOS
       previousRecords,
       currentWeights,
       bankroll,
@@ -109,14 +114,13 @@ async function runCloudCron() {
         userData.auditLog = [...autoEval.newAuditLogs, ...(userData.auditLog || [])];
       }
 
-      // Guardamos silenciosamente en Upstash
       await redis.set(USER_DATA_KEY, JSON.stringify(userData));
     } else {
       console.log('[Cloud Cron] No hay partidos nuevos terminados para evaluar.');
     }
   }
 
-  // 4. Filtro Inteligente de Envío a Telegram
+  // 5. Filtro Inteligente de Envío a Telegram
   const check = evaluateSmartQuotaSchedule(config, 45, new Date());
   if (!check.shouldTrigger && !forceSend) {
     console.log(`[Filtro Inteligente] ${check.reason}`);
@@ -126,10 +130,7 @@ async function runCloudCron() {
   const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
   console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
 
-  const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
-  const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
-
-  // 5. Enviar a Telegram
+  // 6. Enviar a Telegram
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
@@ -145,7 +146,7 @@ async function runCloudCron() {
 
   console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks.`);
 
-  // 6. Guardar registro de envío
+  // 7. Guardar registro de envío
   if (check.slotDedupeKey) {
     config.lastSentMap = { ...(config.lastSentMap || {}), [check.slotDedupeKey]: new Date().toISOString() };
     await redis.set(SCHEDULE_KEY, JSON.stringify(config));

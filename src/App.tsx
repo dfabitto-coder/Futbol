@@ -689,7 +689,6 @@ export function App() {
 
     return Array.from(allMatchesMap.values());
   }, [rawMatches, weights, bankroll, activeProfile, evaluatedMatches]);
-}, [rawMatches, weights, bankroll, activeProfile]);
 
   // Partidos exclusivos para la pestaña Top Valor (Solo HOY)
   const todayMatches = useMemo(() => {

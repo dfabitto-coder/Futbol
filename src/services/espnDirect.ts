@@ -272,7 +272,6 @@ export function isEspnEventLive(event: any): boolean {
   const shortDetail = String(typeObj.shortDetail || '').toUpperCase().trim();
   const description = String(typeObj.description || '').toUpperCase().trim();
 
-  // Explicitly exclude scheduled ('pre') and finished ('post') events
   if (
     state === 'pre' ||
     state === 'post' ||
@@ -284,7 +283,6 @@ export function isEspnEventLive(event: any): boolean {
     return false;
   }
 
-  // ESPN universal live state is "in"
   if (state === 'in' || state === 'live') return true;
 
   const liveNames = new Set([
@@ -313,7 +311,6 @@ export function isEspnEventLive(event: any): boolean {
     return true;
   }
 
-  // Active minute clock e.g. "34'", "45'+2'", "90'+4'" when not "0'" and not completed
   if (
     shortDetail !== "0'" &&
     (/^[1-9]\d*(\+\d+)?'$/.test(shortDetail) || /^[1-9]\d*'(\+\d+')?$/.test(shortDetail))
@@ -371,7 +368,6 @@ export function extractEspnMatchStats(event: any, homeComp: any, awayComp: any):
   const homeRC = getStatNum(homeComp, ['redCards'], ['RC']);
   const awayRC = getStatNum(awayComp, ['redCards'], ['RC']);
 
-  // Also inspect comp.details array for yellowCard / redCard events (ESPN standard for soccer scoreboard)
   const details: any[] = comp?.details || [];
   const detailYellows = details.filter((d: any) => d.yellowCard === true).length;
   const detailReds = details.filter((d: any) => d.redCard === true).length;
@@ -475,7 +471,6 @@ export function transformDirectEspnEvent(
       ? Number((awayStanding.goalsAgainst / awayStanding.gamesPlayed).toFixed(2))
       : 1.42;
 
-  // Last 10 matches corners for/against averages derived from ESPN stats & offensive/defensive rates
   const homeCornersForAvg = Number(
     Math.max(3.2, Math.min(7.4, 3.8 + homeXG * 1.15 + ((Number.isFinite(homeSOTStat) && homeSOTStat > 0 ? homeSOTStat : 5.1) - 4.5) * 0.25)).toFixed(2)
   );
@@ -489,7 +484,6 @@ export function transformDirectEspnEvent(
     Math.max(3.3, Math.min(7.2, 3.9 + awayXGAgainst * 1.08)).toFixed(2)
   );
 
-  // Team fouls & cards averages
   const isSouthAmericanOrLatam = ['col.1', 'arg.1', 'bra.1', 'mex.1', 'copa.libertadores'].includes(league.id);
   const baseFouls = isSouthAmericanOrLatam ? 13.4 : 11.6;
   const homeFoulsAvg = Number((baseFouls + (homeStanding.position ? (homeStanding.position - 10) * 0.08 : 0)).toFixed(1));
@@ -497,7 +491,6 @@ export function transformDirectEspnEvent(
   const homeCardsAvg = Number((homeFoulsAvg * (isSouthAmericanOrLatam ? 0.185 : 0.16)).toFixed(2));
   const awayCardsAvg = Number((awayFoulsAvg * (isSouthAmericanOrLatam ? 0.19 : 0.168)).toFixed(2));
 
-  // Referee extraction from ESPN competition officials
   const officialObj = comp?.officials?.[0];
   const refereeName =
     officialObj?.displayName ||
@@ -597,10 +590,6 @@ export function transformDirectEspnEvent(
   };
 }
 
-/**
- * Timezone-aware active matchday window check: includes today's finished & live matches
- * as well as upcoming scheduled fixtures in the current matchday window.
- */
 export function isMatchToday(dateStr: string): boolean {
   if (!dateStr) return false;
   const matchDate = new Date(dateStr);
@@ -633,15 +622,10 @@ export function isMatchToday(dateStr: string): boolean {
 
   if (isSameLocal || isSameUTC) return true;
 
-  // Include active matchday window (-36h for recently finished to +144h for upcoming jornada fixtures)
   const diffHours = (matchDate.getTime() - now.getTime()) / (1000 * 60 * 60);
   return diffHours >= -36 && diffHours <= 144;
 }
 
-/**
- * Strict validation: ensures the teams strictly belong to the competition being played.
- * Eliminates ghost/test fixtures from ESPN like "Lech Poznan vs Sunderland" in Europa League or "NK Celje vs RB Salzburg".
- */
 export function isValidMatchForCompetition(
   homeName: string,
   awayName: string,
@@ -650,7 +634,6 @@ export function isValidMatchForCompetition(
   const h = (homeName || '').toLowerCase();
   const a = (awayName || '').toLowerCase();
 
-  // Rule 3: Ghost/simulation pairings explicitly flagged by user
   if (
     (h.includes('sunderland') && a.includes('lech poznan')) ||
     (h.includes('lech poznan') && a.includes('sunderland')) ||
@@ -660,7 +643,6 @@ export function isValidMatchForCompetition(
     return false;
   }
 
-  // Sunderland is in English Championship (eng.2), strictly not in UEFA European competitions
   if (
     (h.includes('sunderland') || a.includes('sunderland')) &&
     (leagueId === 'uefa.europa' || leagueId === 'uefa.champions')
@@ -668,12 +650,10 @@ export function isValidMatchForCompetition(
     return false;
   }
 
-  // NK Celje is in Slovenia / Conference League, strictly not in UEFA Europa League
   if ((h.includes('celje') || a.includes('celje')) && leagueId === 'uefa.europa') {
     return false;
   }
 
-  // Domestic league cross-contamination checks
   if (leagueId === 'eng.1') {
     const nonPLClubs = ['lech poznan', 'celje', 'levante', 'stuttgart', 'monza', 'torino', 'brest'];
     if (nonPLClubs.some((c) => h.includes(c) || a.includes(c))) return false;
@@ -687,10 +667,6 @@ export function isValidMatchForCompetition(
   return true;
 }
 
-/**
- * Normalizes team names (stripping accents, punctuation, club affixes, and mapping common aliases)
- * so ESPN team names reliably match The Odds API team names across all 17 leagues.
- */
 export function normalizeTeamForOddsMatch(name: string): { full: string; tokens: string[] } {
   let clean = (name || '')
     .toLowerCase()
@@ -765,7 +741,6 @@ export function doTeamNamesMatch(espnName: string, oddsName: string): boolean {
     return true;
   }
 
-  // Check if any distinctive token (>= 4 chars) overlaps
   for (const ta of a.tokens) {
     for (const tb of b.tokens) {
       if (ta === tb && ta.length >= 3) return true;
@@ -785,7 +760,6 @@ export function findMatchingOddsEvent(
 ): any | undefined {
   if (!Array.isArray(oddsApiList) || oddsApiList.length === 0) return undefined;
 
-  // 1. Direct match on both home and away teams
   const exactBoth = oddsApiList.find(
     (om: any) =>
       doTeamNamesMatch(homeName, om.home_team || '') &&
@@ -793,7 +767,6 @@ export function findMatchingOddsEvent(
   );
   if (exactBoth) return exactBoth;
 
-  // 2. Reversed home/away check or single-team + kickoff time proximity (within 18h)
   const evTime = eventDate ? new Date(eventDate).getTime() : NaN;
   if (!isNaN(evTime)) {
     const byTimeAndOneTeam = oddsApiList.find((om: any) => {
@@ -892,10 +865,6 @@ export async function fetchOddsApiDirectClient(
   }
 }
 
-/**
- * Hydrates matches directly in the browser with live bookmaker odds from The Odds API
- * whenever an API key is configured, throttling requests across active leagues to prevent 429 limits.
- */
 export async function hydrateMatchesWithLiveOddsApi(
   matches: any[],
   oddsApiKey: string,
@@ -904,7 +873,6 @@ export async function hydrateMatchesWithLiveOddsApi(
   const cleanKey = (oddsApiKey || '').trim();
   if (!cleanKey || !Array.isArray(matches) || matches.length === 0) return matches;
 
-  // Identify leagues that have matches needing live Odds API hydration
   const activeLeagueIds = Array.from(
     new Set(
       matches
@@ -917,7 +885,6 @@ export async function hydrateMatchesWithLiveOddsApi(
 
   const oddsByLeague = new Map<string, any[]>();
 
-  // Fetch in small sequential batches of 3 to respect The Odds API per-second rate limits
   const batchSize = 3;
   for (let i = 0; i < activeLeagueIds.length; i += batchSize) {
     const batch = activeLeagueIds.slice(i, i + batchSize);
@@ -958,11 +925,6 @@ export async function hydrateMatchesWithLiveOddsApi(
   });
 }
 
-/**
- * Directly fetches soccer scoreboard from ESPN public APIs.
- * Includes live, upcoming (scheduled), and finished matches from the active matchday,
- * while strictly validating competition membership.
- */
 export async function fetchMatchesDirectlyFromEspn(
   leagueFilter: LeagueId | 'all' = 'all',
   oddsApiKey: string = '',
@@ -1055,9 +1017,8 @@ export async function fetchMatchesDirectlyFromEspn(
           if (!ev.id || seenEventIds.has(ev.id)) continue;
           seenEventIds.add(ev.id);
           
-          // Aquí va tu lógica de parseo de cada evento (ev) para convertirlo a tu formato Match.
-          // Asumo que ya tienes una función como parseEspnEventToMatch(ev, league, standings, oddsApiKey)
-          const parsedMatch = await parseEspnEventToMatch(ev, league, standings, oddsApiKey);
+          // Usamos la función correcta de tu archivo
+          const parsedMatch = transformDirectEspnEvent(ev, league, standings);
           if (parsedMatch) {
             allMatches.push(parsedMatch);
           }

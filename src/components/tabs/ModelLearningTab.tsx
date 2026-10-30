@@ -49,6 +49,8 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
+  const [visibleCount, setVisibleCount] = useState<number>(25); // Por defecto muestra 25
+
 
   // Reconcile every record against its real match statistics, active global filters, and deduplicate 1 pick per match
   const reconciledMatches = useMemo(

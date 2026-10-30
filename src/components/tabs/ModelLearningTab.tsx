@@ -148,7 +148,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             <span>📱 Rendimiento de Alertas de Telegram</span>
           </h3>
           <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
-            {telegramHistory.map((tg, i) => (
+            {telegramHistory.slice(0, 50).map((tg, i) => (
               <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
                 <div>
                   <div className="font-semibold">{tg.matchName}</div>

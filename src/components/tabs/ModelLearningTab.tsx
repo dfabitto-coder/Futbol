@@ -34,12 +34,14 @@ interface ModelLearningTabProps {
   versions: ModelVersionRecord[];
   evaluatedMatches: EvaluatedMatch[];
   onResetHistory: () => void;
+  telegramHistory: any[]; // <-- NUEVA LÍNEA
 }
 
 export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   weights,
   evaluatedMatches,
   onResetHistory,
+  telegramHistory, // <-- NUEVA LÍNEA
 }) => {
   const { currency, formatCurrency } = useCurrency();
   const filterCtx = useFilterContext();
@@ -138,6 +140,41 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 🚨 NUEVO: Rendimiento de Alertas de Telegram */}
+      {telegramHistory && telegramHistory.length > 0 && (
+        <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/30 mb-6">
+          <h3 className="font-bold text-sm text-indigo-900 dark:text-indigo-100 flex items-center gap-2 mb-3">
+            <span>📱 Rendimiento de Alertas de Telegram</span>
+          </h3>
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
+            {telegramHistory.slice(0, 10).map((tg, i) => (
+              <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
+                <div>
+                  <div className="font-semibold">{tg.matchName}</div>
+                  <div className="text-slate-500">{tg.selectionName} @{tg.odds}</div>
+                  {tg.actualResult && <div className="text-[10px] text-slate-400">Real: {tg.actualResult}</div>}
+                </div>
+                <div className="text-right">
+                  <span className={`px-2 py-0.5 rounded font-bold uppercase ${
+                    tg.status === 'ganado' ? 'bg-emerald-100 text-emerald-700' : 
+                    tg.status === 'perdido' ? 'bg-rose-100 text-rose-700' : 
+                    'bg-slate-100 text-slate-500'
+                  }`}>
+                    {tg.status}
+                  </span>
+                  {tg.status !== 'pendiente' && (
+                     <div className={`font-mono text-[10px] mt-1 ${tg.profitOrLoss >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                       {tg.profitOrLoss > 0 ? '+' : ''}{tg.profitOrLoss?.toFixed(0)} COP
+                     </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* FIN DEL NUEVO BLOQUE */}
 
       {/* Confirmation Modal for Reset */}
       {showResetConfirm && (

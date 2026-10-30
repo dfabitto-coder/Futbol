@@ -137,6 +137,8 @@ async function runCloudCron() {
     bankroll,
     config,
     slotLabel,
+    historicalRecords: userData?.records || [], // <-- NUEVA LÍNEA
+
   });
 
   if (!sendResult.ok) {

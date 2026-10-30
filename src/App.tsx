@@ -490,6 +490,16 @@ export function App() {
             }
             setLastSyncedAt(new Date().toISOString());
           }
+
+          // Descargar el historial exclusivo de Telegram
+          upstashFetch('telegram_history', email)
+            .then((tgData) => {
+              if (tgData && Array.isArray(tgData)) {
+                setTelegramHistory(tgData);
+              }
+            })
+            .catch(() => {});
+
         })
         .catch((err) => {
           console.error('Error loading Upstash data by email:', err);
@@ -523,6 +533,45 @@ export function App() {
   }, [
     bankroll, weights, profiles, activeProfileId, evaluatedMatches, versions, auditLogs, watchlist, oddsApiKey,
   ]);
+
+  // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados
+  useEffect(() => {
+    if (telegramHistory.length === 0 || evaluatedMatches.length === 0) return;
+    
+    let changed = false;
+    const updatedTgHistory = telegramHistory.map(tgRecord => {
+      if (tgRecord.status !== 'pendiente') return tgRecord; 
+      
+      // Buscar si el partido ya fue evaluado en el historial general
+      const evalRecord = evaluatedMatches.find(e => e.matchName === tgRecord.matchName);
+      
+      if (evalRecord && evalRecord.status !== 'pendiente') {
+        // Buscar el mercado específico
+        const marketEval = evalRecord.allMarketEvaluations?.find(
+          (m: any) => m.selectionName === tgRecord.selectionName
+        );
+        
+        if (marketEval) {
+          changed = true;
+          return {
+            ...tgRecord,
+            status: marketEval.status === 'acertado' ? 'ganado' : 'perdido',
+            actualResult: marketEval.actualResultDetail,
+            profitOrLoss: marketEval.profitOrLoss,
+          };
+        }
+      }
+      return tgRecord;
+    });
+
+    if (changed) {
+      setTelegramHistory(updatedTgHistory);
+      // Guardar la actualización en Upstash
+      if (currentUserEmail) {
+        upstashSet('telegram_history', updatedTgHistory, currentUserEmail);
+      }
+    }
+  }, [evaluatedMatches, telegramHistory, currentUserEmail]);
 
   // Auto-sync with Upstash by connected email
   useEffect(() => {
@@ -974,6 +1023,7 @@ export function App() {
             versions={versions}
             evaluatedMatches={evaluatedMatches}
             onResetHistory={handleResetHistory}
+            telegramHistory={telegramHistory} 
           />
         )}
 

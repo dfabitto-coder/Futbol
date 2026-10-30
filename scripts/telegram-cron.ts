@@ -148,6 +148,29 @@ async function runCloudCron() {
 
   console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks.`);
 
+    // 🚨 NUEVO: Guardar los picks enviados en una llave separada de Upstash
+  if (sendResult.sentCount > 0 && sendResult.picksSent.length > 0) {
+    try {
+      const TELEGRAM_HISTORY_KEY = `${MY_EMAIL}:telegram_history`;
+      const existingHistory = (await redis.get<any[]>(TELEGRAM_HISTORY_KEY)) || [];
+      
+      const newRecords = sendResult.picksSent.map(pick => ({
+        id: `tg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        matchName: pick.matchName,
+        selectionName: pick.selectionName,
+        odds: pick.odds,
+        edgePct: pick.edgePct,
+        sentAt: new Date().toISOString(),
+        status: 'pendiente', // Se actualizará luego a ganado/perdido
+      }));
+
+      await redis.set(TELEGRAM_HISTORY_KEY, JSON.stringify([...newRecords, ...existingHistory]));
+      console.log(`[Cloud Cron] Guardados ${newRecords.length} picks en telegram_history.`);
+    } catch (err: any) {
+      console.warn('[Cloud Cron] Error guardando telegram_history:', err?.message);
+    }
+  }
+
   // 7. Guardar registro de envío
   if (check.slotDedupeKey) {
     config.lastSentMap = { ...(config.lastSentMap || {}), [check.slotDedupeKey]: new Date().toISOString() };

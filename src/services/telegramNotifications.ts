@@ -437,6 +437,7 @@ export async function sendTop2UpcomingToTelegram(params: {
   bankroll?: BankrollSettings;
   config: NotificationScheduleConfig;
   slotLabel?: string;
+  historicalRecords?: any[];
 }): Promise<{
   ok: boolean;
   sentCount: number;

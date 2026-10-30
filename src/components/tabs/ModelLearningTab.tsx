@@ -264,7 +264,10 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setHistoryFilter(tab.id as any)}
+                                    onClick={() => {
+                    setHistoryFilter(tab.id as any);
+                    setVisibleCount(25); // <-- Reiniciar a 25
+                  }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
                     isSelected
                       ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 font-semibold'
@@ -285,7 +288,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {filteredHistory.map((record) => {
+            {filteredHistory.slice(0, visibleCount).map((record) => {
               // TAREA 2: Muestra ÚNICAMENTE el resultado real según la predicción realizada
               const realResultText = formatActualResultDetail(
                 record.pick,
@@ -382,7 +385,18 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </div>
         )}
       </div>
-
+            {/* Botón de Cargar Más */}
+            {filteredHistory.length > visibleCount && (
+              <div className="pt-3 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 25)}
+                  className="px-4 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-xs border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 transition cursor-pointer"
+                >
+                  Cargar 10 partidos más...
+                </button>
+              </div>
+            )}        
       {/* Auto-Calibration Section Card (Same style as VariablesAndFiltersTab) */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 shadow-xs">
         <div className="flex items-center justify-between">

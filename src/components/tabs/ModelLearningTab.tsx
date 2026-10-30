@@ -49,7 +49,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
-  const [visibleCount, setVisibleCount] = useState<number>(25); // Por defecto muestra 25
+  const [visibleCount, setVisibleCount] = useState<number>(15); // Por defecto muestra 15
 
 
   // Reconcile every record against its real match statistics, active global filters, and deduplicate 1 pick per match
@@ -390,10 +390,10 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
               <div className="pt-3 flex justify-center">
                 <button
                   type="button"
-                  onClick={() => setVisibleCount((prev) => prev + 25)}
+                  onClick={() => setVisibleCount((prev) => prev + 15)}
                   className="px-4 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-xs border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 transition cursor-pointer"
                 >
-                  Cargar 10 partidos más...
+                  Cargar más partidos...
                 </button>
               </div>
             )}        

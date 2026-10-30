@@ -437,21 +437,72 @@ export async function sendTop2UpcomingToTelegram(params: {
   bankroll?: BankrollSettings;
   config: NotificationScheduleConfig;
   slotLabel?: string;
-  historicalRecords?: any[];
+  historicalRecords?: any[]; // <-- CORREGIDO: Añadido aquí para recibir el historial
 }): Promise<{
   ok: boolean;
   sentCount: number;
   picksSent: Array<{ matchName: string; selectionName: string; edgePct: number; odds: number }>;
   error?: string;
 }> {
-  const { matches, activeProfile, bankroll, config, slotLabel } = params;
+  // <-- CORREGIDO: Extraemos historicalRecords
+  const { matches, activeProfile, bankroll, config, slotLabel, historicalRecords = [] } = params;
   const minEdge = activeProfile.minEdge ?? 3.5;
+
+  // =====================================================================
+  // 🧠 CORREGIDO: LÓGICA DE META-APRENDIZAJE (Añadida aquí)
+  // =====================================================================
+  const marketPerformance: Record<string, { wins: number; losses: number; pnl: number }> = {};
+  const recentHistory = historicalRecords.slice(0, 50); // Ventana móvil de 50
+
+  recentHistory.forEach((rec) => {
+    const cat = rec.marketCategory || 'OTROS';
+    if (!marketPerformance[cat]) marketPerformance[cat] = { wins: 0, losses: 0, pnl: 0 };
+    
+    if (rec.status === 'acertado') marketPerformance[cat].wins += 1;
+    if (rec.status === 'fallido') marketPerformance[cat].losses += 1;
+    marketPerformance[cat].pnl += (rec.profitOrLoss || 0);
+  });
+
+  const getMarketWeight = (category: string) => {
+    const perf = marketPerformance[category];
+    if (!perf) return 1.0;
+    const total = perf.wins + perf.losses;
+    if (total < 5) return 1.0; // Muestra muy pequeña
+    const winRate = perf.wins / total;
+    
+    if (perf.pnl > 0 && winRate >= 0.55) return 1.5; // Mercado caliente
+    if (perf.pnl < 0 || winRate < 0.45) return 0.5;  // Mercado frío
+    return 1.0;
+  };
+
+  const getCategoryFromSignal = (sig: any) => {
+    const pick = sig.pick || '';
+    if (pick.startsWith('Corners')) return 'CORNERS';
+    if (pick.startsWith('Cards')) return 'TARJETAS';
+    if (['1', 'X', '2', '1X', 'X2', '12'].includes(pick)) return '1X2';
+    return 'OTROS';
+  };
+  // =====================================================================
   
   const allCandidates = selectTopUpcomingValuePicks(matches, activeProfile, 10);
   
   const greenCandidates = allCandidates.filter(p => {
     const tl = getDynamicTrafficLight(p.signal.edgePct, p.signal.modelProb, minEdge, p.signal.isAnomalousEdge);
     return tl.status === 'APOSTAR'; 
+  });
+
+  // <-- CORREGIDO: Nuevo ordenamiento usando el peso del mercado
+  greenCandidates.sort((a, b) => {
+    const catA = getCategoryFromSignal(a.signal);
+    const catB = getCategoryFromSignal(b.signal);
+    
+    const weightA = getMarketWeight(catA);
+    const weightB = getMarketWeight(catB);
+    
+    const scoreA = a.signal.edgePct * weightA;
+    const scoreB = b.signal.edgePct * weightB;
+    
+    return scoreB - scoreA;
   });
   
   const topPicks = greenCandidates.slice(0, 1);

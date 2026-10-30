@@ -236,6 +236,7 @@ export function App() {
   const [isAutoSaving, setIsAutoSaving] = useState<boolean>(false);
   const [errorNotice, setErrorNotice] = useState<string>('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+  const [telegramHistory, setTelegramHistory] = useState<any[]>([]);
 
   // Connected email for cloud sync
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(() => {

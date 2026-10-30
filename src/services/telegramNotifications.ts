@@ -505,7 +505,7 @@ export async function sendTop2UpcomingToTelegram(params: {
     return scoreB - scoreA;
   });
   
-  const topPicks = greenCandidates.slice(0, 1);
+  const topPicks = greenCandidates.slice(0, 2);
 
   if (topPicks.length === 0) {
     const infoMsg = [

@@ -441,7 +441,7 @@ export async function sendTop2UpcomingToTelegram(params: {
 }): Promise<{
   ok: boolean;
   sentCount: number;
-  picksSent: Array<{ matchName: string; selectionName: string; edgePct: number; odds: number }>;
+  picksSent: Array<{ matchId: string; pick: string; matchName: string; selectionName: string; edgePct: number; odds: number }>;
   error?: string;
 }> {
   // <-- CORREGIDO: Extraemos historicalRecords
@@ -555,6 +555,8 @@ export async function sendTop2UpcomingToTelegram(params: {
     }
 
     picksSent.push({
+      matchId: item.match.id, // <-- NUEVO
+      pick: item.signal.pick, // <-- NUEVO
       matchName: `${item.match.homeTeam.name} vs ${item.match.awayTeam.name}`,
       selectionName: item.signal.selectionName,
       edgePct: item.signal.edgePct,

@@ -542,14 +542,27 @@ export function App() {
     const updatedTgHistory = telegramHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord; 
       
-      // Buscar si el partido ya fue evaluado en el historial general
-      const evalRecord = evaluatedMatches.find(e => e.matchName === tgRecord.matchName);
+      // MEJORA 1: Limpiamos los nombres a minúsculas y quitamos espacios extra
+      const cleanTgName = (tgRecord.matchName || '').toLowerCase().trim();
+      
+      // MEJORA 2: Buscamos usando .includes() en lugar de === (igualdad exacta)
+      const evalRecord = evaluatedMatches.find(e => {
+        const cleanEvalName = (e.matchName || '').toLowerCase().trim();
+        return cleanEvalName === cleanTgName || 
+               cleanEvalName.includes(cleanTgName) || 
+               cleanTgName.includes(cleanEvalName);
+      });
       
       if (evalRecord && evalRecord.status !== 'pendiente') {
-        // Buscar el mercado específico
-        const marketEval = evalRecord.allMarketEvaluations?.find(
-          (m: any) => m.selectionName === tgRecord.selectionName
-        );
+        // MEJORA 3: Hacemos lo mismo con el nombre de la selección (mercado)
+        const cleanTgSelection = (tgRecord.selectionName || '').toLowerCase().trim();
+        
+        const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => {
+          const cleanMarketName = (m.selectionName || '').toLowerCase().trim();
+          return cleanMarketName === cleanTgSelection || 
+                 cleanMarketName.includes(cleanTgSelection) || 
+                 cleanTgSelection.includes(cleanMarketName);
+        });
         
         if (marketEval) {
           changed = true;

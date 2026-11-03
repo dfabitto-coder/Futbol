@@ -542,27 +542,17 @@ export function App() {
     const updatedTgHistory = telegramHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord; 
       
-      // MEJORA 1: Limpiamos los nombres a minúsculas y quitamos espacios extra
-      const cleanTgName = (tgRecord.matchName || '').toLowerCase().trim();
-      
-      // MEJORA 2: Buscamos usando .includes() en lugar de === (igualdad exacta)
-      const evalRecord = evaluatedMatches.find(e => {
-        const cleanEvalName = (e.matchName || '').toLowerCase().trim();
-        return cleanEvalName === cleanTgName || 
-               cleanEvalName.includes(cleanTgName) || 
-               cleanTgName.includes(cleanEvalName);
-      });
+      // MEJORA: Buscar por matchId (infalible) o por nombre exacto
+      const evalRecord = evaluatedMatches.find(e => 
+        (tgRecord.matchId && e.matchId === tgRecord.matchId) || 
+        (e.matchName === tgRecord.matchName)
+      );
       
       if (evalRecord && evalRecord.status !== 'pendiente') {
-        // MEJORA 3: Hacemos lo mismo con el nombre de la selección (mercado)
-        const cleanTgSelection = (tgRecord.selectionName || '').toLowerCase().trim();
-        
-        const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => {
-          const cleanMarketName = (m.selectionName || '').toLowerCase().trim();
-          return cleanMarketName === cleanTgSelection || 
-                 cleanMarketName.includes(cleanTgSelection) || 
-                 cleanTgSelection.includes(cleanMarketName);
-        });
+        // Buscar el mercado por el Pick exacto (ej. Corners_Over9.5)
+        const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => 
+          m.pick === tgRecord.pick || m.selectionName === tgRecord.selectionName
+        );
         
         if (marketEval) {
           changed = true;
@@ -585,7 +575,6 @@ export function App() {
       }
     }
   }, [evaluatedMatches, telegramHistory, currentUserEmail]);
-
   // Auto-sync with Upstash by connected email
   useEffect(() => {
     if (!currentUserEmail) return;

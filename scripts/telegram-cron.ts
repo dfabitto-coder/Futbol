@@ -156,12 +156,14 @@ async function runCloudCron() {
       
       const newRecords = sendResult.picksSent.map(pick => ({
         id: `tg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        matchId: pick.matchId, // <-- NUEVO: Guardamos el ID
+        pick: pick.pick,       // <-- NUEVO: Guardamos el mercado (ej. Corners_Over9.5)
         matchName: pick.matchName,
         selectionName: pick.selectionName,
         odds: pick.odds,
         edgePct: pick.edgePct,
         sentAt: new Date().toISOString(),
-        status: 'pendiente', // Se actualizará luego a ganado/perdido
+        status: 'pendiente', 
       }));
 
       await redis.set(TELEGRAM_HISTORY_KEY, JSON.stringify([...newRecords, ...existingHistory]));

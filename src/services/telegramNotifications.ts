@@ -505,7 +505,28 @@ export async function sendTop2UpcomingToTelegram(params: {
     return scoreB - scoreA;
   });
   
-  const topPicks = greenCandidates.slice(0, 2);
+  // 🛡️ NUEVO PARCHE: Filtro de Diversificación (Evitar 2 picks del mismo mercado)
+const topPicks: typeof greenCandidates = [];
+
+if (greenCandidates.length > 0) {
+  // 1. Agregamos el mejor pick absoluto (Top 1)
+  topPicks.push(greenCandidates[0]);
+  
+  // 2. Buscamos el segundo mejor pick, pero que sea de una categoría DIFERENTE
+  if (greenCandidates.length > 1) {
+    const firstCategory = getCategoryFromSignal(greenCandidates[0].signal);
+    
+    for (let i = 1; i < greenCandidates.length; i++) {
+      const currentCategory = getCategoryFromSignal(greenCandidates[i].signal);
+      
+      // Si el mercado es distinto al primero, lo tomamos como segundo pick y rompemos el bucle
+      if (currentCategory !== firstCategory) {
+        topPicks.push(greenCandidates[i]);
+        break; 
+      }
+    }
+  }
+}
 
   if (topPicks.length === 0) {
     const infoMsg = [

@@ -524,7 +524,7 @@ export async function sendTop2UpcomingToTelegram(params: {
     };
   }
 
-  const picksSent: Array<{ matchName: string; selectionName: string; edgePct: number; odds: number }> = [];
+  const picksSent: Array<{ matchId: string; pick: string; matchName: string; selectionName: string; edgePct: number; odds: number }> = [];
 
   for (let i = 0; i < topPicks.length; i++) {
     const item = topPicks[i];

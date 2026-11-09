@@ -389,7 +389,6 @@ export function App() {
               !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, initialDismissed, initialResetAt)
           )
           .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr, initialProfile))
-          // .filter((rec: EvaluatedMatch) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, initialProfile))
       );
     } catch {
       return [];
@@ -475,7 +474,6 @@ export function App() {
                     .map((rec) =>
                       reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP', cloudProfile)
                     )
-                    // .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, cloudProfile))
                 )
               );
             }
@@ -534,8 +532,7 @@ export function App() {
     bankroll, weights, profiles, activeProfileId, evaluatedMatches, versions, auditLogs, watchlist, oddsApiKey,
   ]);
 
-  // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados
-  // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados
+  // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados (Con Plan B / Fallback)
   useEffect(() => {
     if (telegramHistory.length === 0 || evaluatedMatches.length === 0) return;
     
@@ -543,44 +540,28 @@ export function App() {
     const updatedTgHistory = telegramHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord; 
       
-      // Buscar por matchId (infalible) o por nombre exacto
+      // 1. Buscar el partido en el historial evaluado
       const evalRecord = evaluatedMatches.find(e => 
         (tgRecord.matchId && e.matchId === tgRecord.matchId) || 
         (e.matchName === tgRecord.matchName)
       );
       
       if (evalRecord && evalRecord.status !== 'pendiente') {
-        if (tgRecord.matchName.includes('Atlas') || tgRecord.matchName.includes('Seattle')) {
-          console.log('🕵️‍♂️ DEBUG TG:', tgRecord);
-          console.log('🕵️‍♂️ DEBUG EVAL:', evalRecord);
-          console.log('🕵️‍♂️ DEBUG MERCADOS:', evalRecord.allMarketEvaluations);        
-        // 🛡️ FIX: Búsqueda flexible para evitar fallos con X2, 1X, etc.
+        // 2. Intentar buscar el mercado en la evaluación oficial
         const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => {
           if (!m) return false;
-          
-          // 1. Coincidencia exacta
-          if (m.pick === tgRecord.pick || m.selectionName === tgRecord.selectionName) return true;
-          
-          // 2. Coincidencia flexible (Mayúsculas/Minúsculas y coincidencias parciales)
           const mPickStr = String(m.pick || '').toUpperCase();
           const tgPickStr = String(tgRecord.pick || '').toUpperCase();
+          if (mPickStr === tgPickStr || (mPickStr.includes(tgPickStr) && tgPickStr.length > 1)) return true;
           
-          if (mPickStr === tgPickStr) return true;
-          if (mPickStr.length > 1 && tgPickStr.length > 1) {
-            if (mPickStr.includes(tgPickStr) || tgPickStr.includes(mPickStr)) return true;
-          }
-          
-          // 3. Coincidencia por nombre de selección
           const mSelStr = String(m.selectionName || '').toUpperCase();
           const tgSelStr = String(tgRecord.selectionName || '').toUpperCase();
-          if (mSelStr === tgSelStr || (mSelStr.length > 3 && tgSelStr.length > 3 && mSelStr.includes(tgSelStr))) {
-            return true;
-          }
+          if (mSelStr === tgSelStr || (mSelStr.includes(tgSelStr) && tgSelStr.length > 3)) return true;
           
           return false;
         });
-        
-        // Si encontramos el mercado y su estado NO es pendiente, actualizamos
+
+        // Si el mercado se encontró en la evaluación oficial
         if (marketEval && marketEval.status !== 'pendiente') {
           changed = true;
           return {
@@ -590,18 +571,45 @@ export function App() {
             profitOrLoss: marketEval.profitOrLoss,
           };
         }
+
+        // 🛡️ PLAN B (Fallback): Si el mercado no se guardó, lo calculamos manualmente
+        if (evalRecord.matchStats) {
+          const homeGoals = evalRecord.matchStats.homeGoals ?? 0;
+          const awayGoals = evalRecord.matchStats.awayGoals ?? 0;
+          const pickStr = String(tgRecord.pick || '').toUpperCase();
+          let isWon = false;
+          let resultDetail = `Real: ${homeGoals}-${awayGoals}`;
+
+          if (pickStr === 'X2' || pickStr.includes('DOUBLECHANCE_X2')) {
+            isWon = awayGoals >= homeGoals;
+          } else if (pickStr === '1X' || pickStr.includes('DOUBLECHANCE_1X')) {
+            isWon = homeGoals >= awayGoals;
+          } else if (pickStr === '12' || pickStr.includes('DOUBLECHANCE_12')) {
+            isWon = homeGoals !== awayGoals;
+          }
+
+          if (pickStr === 'X2' || pickStr === '1X' || pickStr === '12' || pickStr.includes('DOUBLECHANCE')) {
+             changed = true;
+             return {
+               ...tgRecord,
+               status: isWon ? 'ganado' : 'perdido',
+               actualResult: resultDetail,
+               profitOrLoss: isWon ? (tgRecord.odds - 1) * 1500 : -1500,
+             };
+          }
+        }
       }
       return tgRecord;
     });
 
     if (changed) {
       setTelegramHistory(updatedTgHistory);
-      // Guardar la actualización en Upstash
       if (currentUserEmail) {
         upstashSet('telegram_history', updatedTgHistory, currentUserEmail);
       }
     }
   }, [evaluatedMatches, telegramHistory, currentUserEmail]);
+
   // Auto-sync with Upstash by connected email
   useEffect(() => {
     if (!currentUserEmail) return;
@@ -660,7 +668,6 @@ export function App() {
               !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, currentDismissed, currentResetAt)
           )
           .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
-          // .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
       );
 
       const eligibleForAutoEval = data.filter(
@@ -719,7 +726,6 @@ export function App() {
   }, [selectedLeague]);
 
   const matches = useMemo(() => {
-    // 1. Procesar los partidos que vienen de ESPN (en vivo y próximos)
     const espnEnriched = enrichMatchesWithEngine(
       rawMatches,
       weights,
@@ -728,13 +734,10 @@ export function App() {
       activeProfile
     );
 
-    // 2. Convertir los partidos del historial (evaluatedMatches) al formato Match
     const historyAsMatches: Match[] = evaluatedMatches.map((rec) => {
-      // Si el partido ya está en la lista de ESPN, usamos ese para no duplicar
       const existingEspnMatch = espnEnriched.find((m) => m.id === rec.matchId);
       if (existingEspnMatch) return existingEspnMatch;
 
-      // Si no está en ESPN (porque es de hace días), lo reconstruimos desde el historial
       return {
         id: rec.matchId || rec.id,
         date: rec.date || new Date().toISOString(),
@@ -758,18 +761,13 @@ export function App() {
       } as unknown as Match;
     });
 
-    // 3. Fusionar ambas listas y eliminar duplicados por ID
     const allMatchesMap = new Map<string, Match>();
-    
-    // Primero metemos el historial (los viejos)
     historyAsMatches.forEach(m => allMatchesMap.set(m.id, m));
-    // Luego metemos los de ESPN (los de hoy y en vivo, que sobrescribirán si hay duplicados)
     espnEnriched.forEach(m => allMatchesMap.set(m.id, m));
 
     return Array.from(allMatchesMap.values());
   }, [rawMatches, weights, bankroll, activeProfile, evaluatedMatches]);
 
-  // Partidos exclusivos para la pestaña Top Valor (Solo HOY)
   const todayMatches = useMemo(() => {
     return matches.filter(m => isMatchToday(m.date));
   }, [matches]);
@@ -785,7 +783,6 @@ export function App() {
               !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt)
           )
           .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
-          // .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, matchById.get(rec.matchId), activeProfile))
       );
 
       const eligibleMatches = matches.filter(

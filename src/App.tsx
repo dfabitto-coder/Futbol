@@ -535,6 +535,7 @@ export function App() {
   ]);
 
   // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados
+  // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados
   useEffect(() => {
     if (telegramHistory.length === 0 || evaluatedMatches.length === 0) return;
     
@@ -542,19 +543,41 @@ export function App() {
     const updatedTgHistory = telegramHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord; 
       
-      // MEJORA: Buscar por matchId (infalible) o por nombre exacto
+      // Buscar por matchId (infalible) o por nombre exacto
       const evalRecord = evaluatedMatches.find(e => 
         (tgRecord.matchId && e.matchId === tgRecord.matchId) || 
         (e.matchName === tgRecord.matchName)
       );
       
       if (evalRecord && evalRecord.status !== 'pendiente') {
-        // Buscar el mercado por el Pick exacto (ej. Corners_Over9.5)
-        const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => 
-          m.pick === tgRecord.pick || m.selectionName === tgRecord.selectionName
-        );
+        // 🛡️ FIX: Búsqueda flexible para evitar fallos con X2, 1X, etc.
+        const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => {
+          if (!m) return false;
+          
+          // 1. Coincidencia exacta
+          if (m.pick === tgRecord.pick || m.selectionName === tgRecord.selectionName) return true;
+          
+          // 2. Coincidencia flexible (Mayúsculas/Minúsculas y coincidencias parciales)
+          const mPickStr = String(m.pick || '').toUpperCase();
+          const tgPickStr = String(tgRecord.pick || '').toUpperCase();
+          
+          if (mPickStr === tgPickStr) return true;
+          if (mPickStr.length > 1 && tgPickStr.length > 1) {
+            if (mPickStr.includes(tgPickStr) || tgPickStr.includes(mPickStr)) return true;
+          }
+          
+          // 3. Coincidencia por nombre de selección
+          const mSelStr = String(m.selectionName || '').toUpperCase();
+          const tgSelStr = String(tgRecord.selectionName || '').toUpperCase();
+          if (mSelStr === tgSelStr || (mSelStr.length > 3 && tgSelStr.length > 3 && mSelStr.includes(tgSelStr))) {
+            return true;
+          }
+          
+          return false;
+        });
         
-        if (marketEval) {
+        // Si encontramos el mercado y su estado NO es pendiente, actualizamos
+        if (marketEval && marketEval.status !== 'pendiente') {
           changed = true;
           return {
             ...tgRecord,

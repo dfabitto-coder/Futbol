@@ -550,6 +550,10 @@ export function App() {
       );
       
       if (evalRecord && evalRecord.status !== 'pendiente') {
+        if (tgRecord.matchName.includes('Atlas') || tgRecord.matchName.includes('Seattle')) {
+          console.log('🕵️‍♂️ DEBUG TG:', tgRecord);
+          console.log('🕵️‍♂️ DEBUG EVAL:', evalRecord);
+          console.log('🕵️‍♂️ DEBUG MERCADOS:', evalRecord.allMarketEvaluations);        
         // 🛡️ FIX: Búsqueda flexible para evitar fallos con X2, 1X, etc.
         const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => {
           if (!m) return false;

@@ -549,6 +549,10 @@ if (greenCandidates.length > 0) {
 
   for (let i = 0; i < topPicks.length; i++) {
     const item = topPicks[i];
+        // 🛡️ FIX: Pausa de 1.5 segundos para evitar el Rate Limit de Telegram si hay 2 picks
+    if (i > 0) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
     const htmlMessage = formatIndividualPickTelegramMessage({
       match: item.match,
       signal: item.signal,

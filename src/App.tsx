@@ -22,6 +22,7 @@ import {
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
   reconcileEvaluatedMatch,
+  evaluateSingleSelectionOutcome, // 👈 IMPORTACIÓN CLAVE AÑADIDA
 } from './services/api';
 import {
   CURRENT_MODEL_VERSION,
@@ -532,78 +533,57 @@ export function App() {
     bankroll, weights, profiles, activeProfileId, evaluatedMatches, versions, auditLogs, watchlist, oddsApiKey,
   ]);
 
-  // 🚨 NUEVO: Cruzar historial de Telegram con los resultados evaluados (Con Plan B / Fallback)
+  // 🚨 CRUCE FORENSE: Evalúa el historial de Telegram usando el motor oficial de la App
   useEffect(() => {
     if (telegramHistory.length === 0 || evaluatedMatches.length === 0) return;
-    
+
     let changed = false;
     const updatedTgHistory = telegramHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord; 
-      
+
       // 1. Buscar el partido en el historial evaluado
       const evalRecord = evaluatedMatches.find(e => 
         (tgRecord.matchId && e.matchId === tgRecord.matchId) || 
         (e.matchName === tgRecord.matchName)
       );
-      
-      if (evalRecord && evalRecord.status !== 'pendiente') {
-        // 2. Intentar buscar el mercado en la evaluación oficial
-        const marketEval = evalRecord.allMarketEvaluations?.find((m: any) => {
-          if (!m) return false;
-          const mPickStr = String(m.pick || '').toUpperCase();
-          const tgPickStr = String(tgRecord.pick || '').toUpperCase();
-          if (mPickStr === tgPickStr || (mPickStr.includes(tgPickStr) && tgPickStr.length > 1)) return true;
-          
-          const mSelStr = String(m.selectionName || '').toUpperCase();
-          const tgSelStr = String(tgRecord.selectionName || '').toUpperCase();
-          if (mSelStr === tgSelStr || (mSelStr.includes(tgSelStr) && tgSelStr.length > 3)) return true;
-          
-          return false;
-        });
 
-        // Si el mercado se encontró en la evaluación oficial
-        if (marketEval && marketEval.status !== 'pendiente') {
-          changed = true;
-          return {
-            ...tgRecord,
-            status: marketEval.status === 'acertado' ? 'ganado' : 'perdido',
-            actualResult: marketEval.actualResultDetail,
-            profitOrLoss: marketEval.profitOrLoss,
-          };
-        }
+      // 2. Si el partido ya terminó y tenemos sus estadísticas reales
+      if (evalRecord && evalRecord.matchStats && evalRecord.status !== 'pendiente') {
+        const homeGoals = evalRecord.matchStats.homeGoals ?? 0;
+        const awayGoals = evalRecord.matchStats.awayGoals ?? 0;
+        const actualCorners = evalRecord.matchStats.totalCorners ?? 9;
+        const actualCards = evalRecord.matchStats.totalCards ?? 4;
 
-        // 🛡️ PLAN B (Fallback): Si el mercado no se guardó, lo calculamos manualmente
-        if (evalRecord.matchStats) {
-          const homeGoals = evalRecord.matchStats.homeGoals ?? 0;
-          const awayGoals = evalRecord.matchStats.awayGoals ?? 0;
-          const pickStr = String(tgRecord.pick || '').toUpperCase();
-          let isWon = false;
-          let resultDetail = `Real: ${homeGoals}-${awayGoals}`;
+        // 3. 🚀 Usamos el motor oficial (el mismo que evalúa tus apuestas normales)
+        const { won, isVoid } = evaluateSingleSelectionOutcome(
+          tgRecord.pick,
+          tgRecord.selectionName,
+          tgRecord.matchName,
+          homeGoals,
+          awayGoals,
+          actualCorners,
+          actualCards
+        );
 
-          if (pickStr === 'X2' || pickStr.includes('DOUBLECHANCE_X2')) {
-            isWon = awayGoals >= homeGoals;
-          } else if (pickStr === '1X' || pickStr.includes('DOUBLECHANCE_1X')) {
-            isWon = homeGoals >= awayGoals;
-          } else if (pickStr === '12' || pickStr.includes('DOUBLECHANCE_12')) {
-            isWon = homeGoals !== awayGoals;
-          }
+        // 4. Calculamos el P&L exacto
+        const stake = 1500; // Tu stake estándar
+        const odds = tgRecord.odds || 1.95;
+        const profit = isVoid ? 0 : won ? Math.round((odds - 1) * stake) : -stake;
 
-          if (pickStr === 'X2' || pickStr === '1X' || pickStr === '12' || pickStr.includes('DOUBLECHANCE')) {
-             changed = true;
-             return {
-               ...tgRecord,
-               status: isWon ? 'ganado' : 'perdido',
-               actualResult: resultDetail,
-               profitOrLoss: isWon ? (tgRecord.odds - 1) * 1500 : -1500,
-             };
-          }
-        }
+        changed = true;
+        return {
+          ...tgRecord,
+          status: isVoid ? 'anulado' : won ? 'ganado' : 'perdido',
+          actualResult: `Real: ${homeGoals}-${awayGoals} | Córners: ${actualCorners} | Tarjetas: ${actualCards}`,
+          profitOrLoss: profit,
+        };
       }
       return tgRecord;
     });
 
     if (changed) {
       setTelegramHistory(updatedTgHistory);
+      // Guardar la corrección en Upstash para que el bot aprenda
       if (currentUserEmail) {
         upstashSet('telegram_history', updatedTgHistory, currentUserEmail);
       }

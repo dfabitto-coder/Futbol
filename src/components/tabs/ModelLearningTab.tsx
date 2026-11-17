@@ -34,14 +34,14 @@ interface ModelLearningTabProps {
   versions: ModelVersionRecord[];
   evaluatedMatches: EvaluatedMatch[];
   onResetHistory: () => void;
-  telegramHistory: any[]; // <-- NUEVA LÍNEA
+  telegramHistory: any[];
 }
 
 export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   weights,
   evaluatedMatches,
   onResetHistory,
-  telegramHistory, // <-- NUEVA LÍNEA
+  telegramHistory,
 }) => {
   const { currency, formatCurrency } = useCurrency();
   const filterCtx = useFilterContext();
@@ -49,8 +49,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACERTADOS' | 'FALLIDOS'>('ALL');
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
-  const [visibleCount, setVisibleCount] = useState<number>(15); // Por defecto muestra 15
-
+  const [visibleCount, setVisibleCount] = useState<number>(15);
 
   // Reconcile every record against its real match statistics, active global filters, and deduplicate 1 pick per match
   const reconciledMatches = useMemo(
@@ -68,6 +67,14 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const lostCount = reconciledMatches.filter((m) => m.status === 'fallido').length;
   const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
   const totalPnL = reconciledMatches.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
+
+  // 🚨 MÉTRICAS EXCLUSIVAS PARA TELEGRAM (Solo Tasa de Acierto)
+  const tgEvaluated = (telegramHistory || []).filter(
+    (tg) => tg.status === 'ganado' || tg.status === 'perdido'
+  );
+  const tgWon = tgEvaluated.filter((tg) => tg.status === 'ganado').length;
+  const tgTotal = tgEvaluated.length;
+  const tgWinRate = tgTotal > 0 ? (tgWon / tgTotal) * 100 : 0;
 
   const filteredHistory = reconciledMatches.filter((m) => {
     if (historyFilter === 'ACERTADOS' && m.status !== 'acertado') return false;
@@ -143,12 +150,30 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         </div>
       </div>
 
-      {/* 🚨 NUEVO: Rendimiento de Alertas de Telegram */}
+      {/* 🚨 Rendimiento de Alertas de Telegram */}
       {telegramHistory && telegramHistory.length > 0 && (
         <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/30 mb-6">
           <h3 className="font-bold text-sm text-indigo-900 dark:text-indigo-100 flex items-center gap-2 mb-3">
             <span>📱 Rendimiento de Alertas de Telegram</span>
           </h3>
+          
+          {/* Tarjeta Única: Tasa de Acierto */}
+          <div className="mb-4">
+            <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-indigo-900/50 shadow-sm flex items-center justify-between">
+              <div className="text-[11px] uppercase tracking-wider font-bold text-indigo-500 dark:text-indigo-400">
+                Tasa de Acierto
+              </div>
+              <div className="flex items-baseline gap-2">
+                <div className="text-lg font-mono font-bold text-indigo-900 dark:text-white">
+                  {tgWinRate.toFixed(1)}%
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono">
+                  ({tgWon} de {tgTotal})
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
             {telegramHistory.slice(0, 30).map((tg, i) => (
               <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
@@ -165,18 +190,13 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                   }`}>
                     {tg.status}
                   </span>
-                  {tg.status !== 'pendiente' && (
-                     <div className={`font-mono text-[10px] mt-1 ${tg.profitOrLoss >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                       {tg.profitOrLoss > 0 ? '+' : ''}{tg.profitOrLoss?.toFixed(0)} COP
-                     </div>
-                  )}
                 </div>
               </div>
             ))}
           </div>
         </div>
       )}
-      {/* FIN DEL NUEVO BLOQUE */}
+      {/* FIN DEL BLOQUE DE TELEGRAM */}
 
       {/* Confirmation Modal for Reset */}
       {showResetConfirm && (
@@ -210,7 +230,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-1">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700 dark:text-slate-300">Tasa de Acierto</span>
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Tasa de Acierto Global</span>
             <span className="font-mono text-[11px] text-slate-400">{wonCount} de {totalEvaluated}</span>
           </div>
           <div className="text-lg font-mono font-bold text-emerald-600 dark:text-emerald-400">
@@ -264,9 +284,9 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                                    onClick={() => {
+                  onClick={() => {
                     setHistoryFilter(tab.id as any);
-                    setVisibleCount(25); // <-- Reiniciar a 25
+                    setVisibleCount(25); 
                   }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
                     isSelected
@@ -289,7 +309,6 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         ) : (
           <div className="space-y-2.5">
             {filteredHistory.slice(0, visibleCount).map((record) => {
-              // TAREA 2: Muestra ÚNICAMENTE el resultado real según la predicción realizada
               const realResultText = formatActualResultDetail(
                 record.pick,
                 record.selectionName,
@@ -298,7 +317,6 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                 record.matchName
               );
 
-              // Winner summary for the match header ("Ganó Local (2-1)" or "Empate (1-1)")
               const matchWinnerText = formatMatchWinnerSummary(
                 record.matchName,
                 record.actualScore
@@ -344,7 +362,6 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                     </span>
                   </div>
 
-                  {/* Inner Box with Predicción & Resultado Real específico */}
                   <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                     <div className="flex items-center gap-1.5">
                       <span className="text-slate-500 dark:text-slate-400 font-medium">Predicción:</span>
@@ -364,7 +381,6 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Card Footer: Stake & P&L */}
                   <div className="pt-1 flex items-center justify-between text-[11px] font-mono">
                     <span className="text-slate-500 dark:text-slate-400">
                       Stake invertido: <strong className="text-slate-800 dark:text-slate-200">{formatCurrency(record.stake)}</strong>
@@ -385,19 +401,21 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </div>
         )}
       </div>
-            {/* Botón de Cargar Más */}
-            {filteredHistory.length > visibleCount && (
-              <div className="pt-3 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setVisibleCount((prev) => prev + 15)}
-                  className="px-4 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-xs border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 transition cursor-pointer"
-                >
-                  Cargar más partidos...
-                </button>
-              </div>
-            )}        
-      {/* Auto-Calibration Section Card (Same style as VariablesAndFiltersTab) */}
+      
+      {/* Botón de Cargar Más */}
+      {filteredHistory.length > visibleCount && (
+        <div className="pt-3 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + 15)}
+            className="px-4 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold text-xs border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 transition cursor-pointer"
+          >
+            Cargar más partidos...
+          </button>
+        </div>
+      )}        
+
+      {/* Auto-Calibration Section Card */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 shadow-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

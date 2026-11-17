@@ -22,7 +22,8 @@ import {
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
   reconcileEvaluatedMatch,
-  evaluateSingleSelectionOutcome, // 👈 IMPORTACIÓN CLAVE AÑADIDA
+  evaluateSingleSelectionOutcome,
+  formatActualResultDetail, // 👈 IMPORTACIÓN CLAVE AÑADIDA
 } from './services/api';
 import {
   CURRENT_MODEL_VERSION,
@@ -554,6 +555,20 @@ export function App() {
         const actualCorners = evalRecord.matchStats.totalCorners ?? 9;
         const actualCards = evalRecord.matchStats.totalCards ?? 4;
 
+        // 🚨 FILTRO DE SEGURIDAD: Si el partido terminó pero ESPN no envió tarjetas/córners (0), lo anulamos
+        const isMissingData = (tgRecord.pick.includes('Cards') && actualCards === 0) || 
+                              (tgRecord.pick.includes('Corners') && actualCorners === 0);
+
+        if (isMissingData) {
+          changed = true;
+          return {
+            ...tgRecord,
+            status: 'anulado',
+            actualResult: 'Datos de ESPN incompletos (Anulado)',
+            profitOrLoss: 0,
+          };
+        }
+
         // 3. 🚀 Usamos el motor oficial (el mismo que evalúa tus apuestas normales)
         const { won, isVoid } = evaluateSingleSelectionOutcome(
           tgRecord.pick,
@@ -570,11 +585,20 @@ export function App() {
         const odds = tgRecord.odds || 1.95;
         const profit = isVoid ? 0 : won ? Math.round((odds - 1) * stake) : -stake;
 
+        // 🚨 USAMOS LA FUNCIÓN OFICIAL PARA FORMATEAR EL TEXTO (Evita el "Real: Real: 0-0")
+        const formattedResult = formatActualResultDetail(
+          tgRecord.pick,
+          tgRecord.selectionName,
+          `${homeGoals}-${awayGoals}`,
+          { ...evalRecord.matchStats, totalCorners: actualCorners, totalCards: actualCards },
+          tgRecord.matchName
+        );
+
         changed = true;
         return {
           ...tgRecord,
           status: isVoid ? 'anulado' : won ? 'ganado' : 'perdido',
-          actualResult: `Real: ${homeGoals}-${awayGoals} | Córners: ${actualCorners} | Tarjetas: ${actualCards}`,
+          actualResult: formattedResult,
           profitOrLoss: profit,
         };
       }

@@ -180,7 +180,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                 <div>
                   <div className="font-semibold">{tg.matchName}</div>
                   <div className="text-slate-500">{tg.selectionName} @{tg.odds}</div>
-                  {tg.actualResult && <div className="text-[10px] text-slate-400">Real: {tg.actualResult}</div>}
+                  {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>} 
                 </div>
                 <div className="text-right">
                   <span className={`px-2 py-0.5 rounded font-bold uppercase ${

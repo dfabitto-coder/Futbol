@@ -353,7 +353,7 @@ export function formatIndividualPickTelegramMessage(params: {
       ? '0.0 u (Sin monto)'
       : `${formatStakeAmount(sig.recommendedStake, currency)} (Kelly 1/4: ${(sig.kellyFraction * 100).toFixed(2)}%)`;
 
-  const titleHeader = totalPicks === 1 ? `🚨 <b>EL MEJOR PICK (TOP 1) • FUTBOL </b>` : `🚨 <b>TOP VALOR #${rank} DE ${totalPicks} • FUTBOL </b>`;
+  const titleHeader = totalPicks === 1 ? `⚽ <b> (TOP 1) • FUTBOL </b>` : `⚽ <b> TOP  #${rank} DE ${totalPicks} • FUTBOL </b>`;
 
   const lines: string[] = [
     titleHeader,
@@ -530,7 +530,7 @@ if (greenCandidates.length > 0) {
 
   if (topPicks.length === 0) {
     const infoMsg = [
-      `ℹ️ <b>• FUTBOL </b>`,
+      `⚽ <b> • FUTBOL </b>`,
       `⏰ <b>Horario:</b> ${escapeHtml(slotLabel || 'Manual')} (${escapeHtml(config.timezone)})`,
       ``,
       `En este momento no se encontraron pronósticos en partidos por iniciar que tengan semáforo VERDE (🟢 APOSTAR) bajo tus filtros activos (Edge mín: +${minEdge}%).`,

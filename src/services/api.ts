@@ -451,8 +451,6 @@ export function reconcileEvaluatedMatch(
   currency: string = 'COP',
   activeProfile?: SearchProfile
 ): EvaluatedMatch {
-  // Punto 4: Si tenemos el partido oficial (freshMatch), aseguramos que el registro del historial
-  // utilice ESTRICTAMENTE el Mejor Valor Único y Deduplicado (el de mayor Edge real que pase los filtros)
   const bestUniqueSig = freshMatch ? getFilteredMatchSignals(freshMatch, activeProfile)[0] : undefined;
 
   const effectivePick = bestUniqueSig?.pick ?? rec.pick ?? '1';
@@ -472,8 +470,7 @@ export function reconcileEvaluatedMatch(
   const homeGoals = Number.isFinite(scoreParts[0]) ? scoreParts[0] : 0;
   const awayGoals = Number.isFinite(scoreParts[1]) ? scoreParts[1] : 0;
   const totalGoals = homeGoals + awayGoals;
-  const actualOutcome: '1' | 'X' | '2' =
-    homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
+  const actualOutcome: '1' | 'X' | '2' = homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
 
   let parsedDetailCards: number | undefined;
   let parsedDetailCorners: number | undefined;
@@ -485,16 +482,14 @@ export function reconcileEvaluatedMatch(
   }
 
   const actualCorners =
-    freshMatch?.matchStats?.totalCorners ??
-    rec.matchStats?.totalCorners ??
-    parsedDetailCorners ??
-    9;
-
+    freshMatch?.matchStats?.totalCorners ?? rec.matchStats?.totalCorners ?? parsedDetailCorners ?? 9;
   const actualCards =
-    freshMatch?.matchStats?.totalCards ??
-    rec.matchStats?.totalCards ??
-    parsedDetailCards ??
-    4;
+    freshMatch?.matchStats?.totalCards ?? rec.matchStats?.totalCards ?? parsedDetailCards ?? 4;
+
+  // 🚨 FILTRO DE INTEGRIDAD: Si el pick es de Tarjetas/Córners y el resultado es 0, ESPN falló. Anulamos.
+  const isMissingData = 
+    (effectivePick.toLowerCase().includes('cards') && actualCards === 0) || 
+    (effectivePick.toLowerCase().includes('corners') && actualCorners === 0);
 
   const matchStats = {
     ...(rec.matchStats || {}),
@@ -506,58 +501,45 @@ export function reconcileEvaluatedMatch(
     totalCards: actualCards,
   };
 
-  const { won, isVoid, marketCategory } = evaluateSingleSelectionOutcome(
-    effectivePick,
-    effectiveSelectionName,
-    rec.matchName || '',
-    homeGoals,
-    awayGoals,
-    actualCorners,
-    actualCards
-  );
+  let won = false;
+  let isVoid = isMissingData; // Si falta data, se anula automáticamente
+  let marketCategory: any = 'OTRO';
+
+  if (!isVoid) {
+    const evalResult = evaluateSingleSelectionOutcome(
+      effectivePick,
+      effectiveSelectionName,
+      rec.matchName || '',
+      homeGoals,
+      awayGoals,
+      actualCorners,
+      actualCards
+    );
+    won = evalResult.won;
+    isVoid = evalResult.isVoid;
+    marketCategory = evalResult.marketCategory;
+  }
 
   const isCOP = (currency || 'COP').toUpperCase() === 'COP';
-  const baseStake =
-    bestUniqueSig?.recommendedStake && bestUniqueSig.recommendedStake > 0
+  const baseStake = bestUniqueSig?.recommendedStake && bestUniqueSig.recommendedStake > 0
       ? bestUniqueSig.recommendedStake
-      : rec.stake && rec.stake > 0
-      ? rec.stake
-      : isCOP
-      ? 30000
-      : 30;
+      : rec.stake && rec.stake > 0 ? rec.stake : isCOP ? 30000 : 30;
 
   let stake = baseStake;
-  if (isCOP && baseStake < 1000) {
-    stake = Math.round(baseStake * 1000);
-  } else if (!isCOP && baseStake >= 1000) {
-    stake = Number((baseStake / 1000).toFixed(2));
-  } else {
-    stake = isCOP ? Math.round(baseStake) : Number(baseStake.toFixed(2));
-  }
+  if (isCOP && baseStake < 1000) stake = Math.round(baseStake * 1000);
+  else if (!isCOP && baseStake >= 1000) stake = Number((baseStake / 1000).toFixed(2));
+  else stake = isCOP ? Math.round(baseStake) : Number(baseStake.toFixed(2));
 
   const rawProfit = isVoid ? 0 : won ? stake * (effectiveOdds - 1) : -stake;
   const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
   const status: 'acertado' | 'fallido' | 'anulado' = isVoid ? 'anulado' : won ? 'acertado' : 'fallido';
 
-  const actualResultDetail = formatActualResultDetail(
-    effectivePick,
-    effectiveSelectionName,
-    scoreStr,
-    matchStats,
-    rec.matchName
-  );
+  const actualResultDetail = isMissingData 
+    ? 'Datos estadísticos incompletos en ESPN (Anulado)'
+    : formatActualResultDetail(effectivePick, effectiveSelectionName, scoreStr, matchStats, rec.matchName);
 
   const allMarketEvaluations = evaluateAllMarketsForMatch(
-    rec,
-    freshMatch,
-    stake,
-    isCOP,
-    homeGoals,
-    awayGoals,
-    actualCorners,
-    actualCards,
-    scoreStr,
-    matchStats
+    rec, freshMatch, stake, isCOP, homeGoals, awayGoals, actualCorners, actualCards, scoreStr, matchStats
   );
 
   return {
@@ -580,7 +562,6 @@ export function reconcileEvaluatedMatch(
     allMarketEvaluations,
   };
 }
-
 /**
  * Ensures at most ONE EvaluatedMatch record per match (deduplicated by matchId and matchName),
  * keeping the one with the highest real Edge.

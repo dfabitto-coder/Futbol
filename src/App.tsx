@@ -22,8 +22,8 @@ import {
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
   reconcileEvaluatedMatch,
-  evaluateSingleSelectionOutcome,
-  formatActualResultDetail, // 👈 IMPORTACIÓN CLAVE AÑADIDA
+  evaluateSingleSelectionOutcome, 
+  formatActualResultDetail,
 } from './services/api';
 import {
   CURRENT_MODEL_VERSION,
@@ -534,85 +534,109 @@ export function App() {
     bankroll, weights, profiles, activeProfileId, evaluatedMatches, versions, auditLogs, watchlist, oddsApiKey,
   ]);
 
-  // 🚨 CRUCE FORENSE: Evalúa el historial de Telegram usando el motor oficial de la App
+  // 🚨 RECTIFICACIÓN FORENSE: Auto-Corrección del Pasado, Presente y Telegram
   useEffect(() => {
-    if (telegramHistory.length === 0 || evaluatedMatches.length === 0) return;
+    if (matches.length === 0) return;
 
-    let changed = false;
-    const updatedTgHistory = telegramHistory.map(tgRecord => {
-      if (tgRecord.status !== 'pendiente') return tgRecord; 
+    const matchById = new Map(matches.map((m) => [m.id, m]));
+    const liveMatchByName = new Map(matches.map((m) => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m]));
 
-      // 1. Buscar el partido en el historial evaluado
-      const evalRecord = evaluatedMatches.find(e => 
-        (tgRecord.matchId && e.matchId === tgRecord.matchId) || 
-        (e.matchName === tgRecord.matchName)
+    // 1. RECTIFICAR EL HISTORIAL GENERAL (Pasado y Presente)
+    setEvaluatedMatches((prev) => {
+      if (prev.length === 0) return prev;
+
+      const validPrev = deduplicateEvaluatedMatches(
+        prev
+          .filter((rec) => !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt))
+          .map((rec) => {
+            const freshMatch = matchById.get(rec.matchId) || liveMatchByName.get(rec.matchName);
+            return reconcileEvaluatedMatch(rec, freshMatch, bankroll.currency, activeProfile);
+          })
       );
 
-      // 2. Si el partido ya terminó y tenemos sus estadísticas reales
-      if (evalRecord && evalRecord.matchStats && evalRecord.status !== 'pendiente') {
-        const homeGoals = evalRecord.matchStats.homeGoals ?? 0;
-        const awayGoals = evalRecord.matchStats.awayGoals ?? 0;
-        const actualCorners = evalRecord.matchStats.totalCorners ?? 9;
-        const actualCards = evalRecord.matchStats.totalCards ?? 4;
+      const eligibleMatches = matches.filter(
+        (m) =>
+          m.status === 'finished' &&
+          !isRecordDismissedByReset(m.id, `${m.homeTeam.name} vs ${m.awayTeam.name}`, m.date, dismissedMatchIds, historyResetAt)
+      );
 
-        // 🚨 FILTRO DE SEGURIDAD: Si el partido terminó pero ESPN no envió tarjetas/córners (0), lo anulamos
-        const isMissingData = (tgRecord.pick.includes('Cards') && actualCards === 0) || 
-                              (tgRecord.pick.includes('Corners') && actualCorners === 0);
+      const autoEval = evaluateFinishedMatchesAutomatically(
+        eligibleMatches,
+        validPrev,
+        weights,
+        bankroll,
+        activeProfile
+      );
 
-        if (isMissingData) {
-          changed = true;
-          return {
-            ...tgRecord,
-            status: 'anulado',
-            actualResult: 'Datos de ESPN incompletos (Anulado)',
-            profitOrLoss: 0,
-          };
-        }
-
-        // 3. 🚀 Usamos el motor oficial (el mismo que evalúa tus apuestas normales)
-        const { won, isVoid } = evaluateSingleSelectionOutcome(
-          tgRecord.pick,
-          tgRecord.selectionName,
-          tgRecord.matchName,
-          homeGoals,
-          awayGoals,
-          actualCorners,
-          actualCards
-        );
-
-        // 4. Calculamos el P&L exacto
-        const stake = 1500; // Tu stake estándar
-        const odds = tgRecord.odds || 1.95;
-        const profit = isVoid ? 0 : won ? Math.round((odds - 1) * stake) : -stake;
-
-        // 🚨 USAMOS LA FUNCIÓN OFICIAL PARA FORMATEAR EL TEXTO (Evita el "Real: Real: 0-0")
-        const formattedResult = formatActualResultDetail(
-          tgRecord.pick,
-          tgRecord.selectionName,
-          `${homeGoals}-${awayGoals}`,
-          { ...evalRecord.matchStats, totalCorners: actualCorners, totalCards: actualCards },
-          tgRecord.matchName
-        );
-
-        changed = true;
-        return {
-          ...tgRecord,
-          status: isVoid ? 'anulado' : won ? 'ganado' : 'perdido',
-          actualResult: formattedResult,
-          profitOrLoss: profit,
-        };
+      if (autoEval.newEvaluations.length > 0) {
+        Promise.resolve().then(() => {
+          setWeights(autoEval.updatedWeights);
+          if (autoEval.newVersionRecord) setVersions((v) => [autoEval.newVersionRecord!, ...v]);
+          if (autoEval.newAuditLogs.length > 0) setAuditLogs((a) => [...autoEval.newAuditLogs, ...a]);
+        });
       }
-      return tgRecord;
+
+      return deduplicateEvaluatedMatches(
+        autoEval.newEvaluations.length > 0
+          ? [...autoEval.newEvaluations, ...validPrev]
+          : validPrev
+      );
     });
 
-    if (changed) {
-      setTelegramHistory(updatedTgHistory);
-      // Guardar la corrección en Upstash para que el bot aprenda
-      if (currentUserEmail) {
-        upstashSet('telegram_history', updatedTgHistory, currentUserEmail);
+    // 2. RECTIFICAR EL HISTORIAL DE TELEGRAM (Cruce con motor oficial)
+    setTelegramHistory((prevTg) => {
+      if (prevTg.length === 0) return prevTg;
+      let changed = false;
+
+      const repairedTg = prevTg.map((tgRecord) => {
+        const freshMatch = matchById.get(tgRecord.matchId) || liveMatchByName.get(tgRecord.matchName);
+
+        if (freshMatch && freshMatch.status === 'finished') {
+          const homeGoals = freshMatch.homeScore ?? 0;
+          const awayGoals = freshMatch.awayScore ?? 0;
+          const actualCorners = freshMatch.matchStats?.totalCorners ?? 9;
+          const actualCards = freshMatch.matchStats?.totalCards ?? 4;
+
+          const isMissingData = (tgRecord.pick.includes('Cards') && actualCards === 0) ||
+                                (tgRecord.pick.includes('Corners') && actualCorners === 0);
+
+          if (isMissingData) {
+            if (tgRecord.status !== 'anulado') {
+              changed = true;
+              return { ...tgRecord, status: 'anulado', actualResult: 'Datos ESPN incompletos', profitOrLoss: 0 };
+            }
+            return tgRecord;
+          }
+
+          const { won, isVoid } = evaluateSingleSelectionOutcome(
+            tgRecord.pick, tgRecord.selectionName, tgRecord.matchName,
+            homeGoals, awayGoals, actualCorners, actualCards
+          );
+
+          const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
+          const newProfit = isVoid ? 0 : won ? Math.round((tgRecord.odds - 1) * 1500) : -1500;
+
+          const formattedResult = formatActualResultDetail(
+            tgRecord.pick, tgRecord.selectionName, `${homeGoals}-${awayGoals}`,
+            { ...freshMatch.matchStats, totalCorners: actualCorners, totalCards: actualCards },
+            tgRecord.matchName
+          );
+
+          if (tgRecord.status !== newStatus || tgRecord.actualResult !== formattedResult) {
+            changed = true;
+            return { ...tgRecord, status: newStatus, actualResult: formattedResult, profitOrLoss: newProfit };
+          }
+        }
+        return tgRecord;
+      });
+
+      if (changed && currentUserEmail) {
+        upstashSet('telegram_history', repairedTg, currentUserEmail);
       }
-    }
-  }, [evaluatedMatches, telegramHistory, currentUserEmail]);
+      return changed ? repairedTg : prevTg;
+    });
+
+  }, [matches, activeProfile, bankroll.currency, dismissedMatchIds, historyResetAt, currentUserEmail]);
 
   // Auto-sync with Upstash by connected email
   useEffect(() => {
@@ -775,46 +799,6 @@ export function App() {
   const todayMatches = useMemo(() => {
     return matches.filter(m => isMatchToday(m.date));
   }, [matches]);
-
-  useEffect(() => {
-    if (matches.length === 0) return;
-    const matchById = new Map(matches.map((m) => [m.id, m]));
-    setEvaluatedMatches((prev) => {
-      const validPrev = deduplicateEvaluatedMatches(
-        prev
-          .filter(
-            (rec) =>
-              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt)
-          )
-          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
-      );
-
-      const eligibleMatches = matches.filter(
-        (m) =>
-          !isRecordDismissedByReset(
-            m.id,
-            `${m.homeTeam.name} vs ${m.awayTeam.name}`,
-            m.date,
-            dismissedMatchIds,
-            historyResetAt
-          )
-      );
-
-      const autoEval = evaluateFinishedMatchesAutomatically(
-        eligibleMatches,
-        validPrev,
-        weights,
-        bankroll,
-        activeProfile
-      );
-
-      return deduplicateEvaluatedMatches(
-        autoEval.newEvaluations.length > 0
-          ? [...autoEval.newEvaluations, ...validPrev]
-          : validPrev
-      );
-    });
-  }, [activeProfile, matches, dismissedMatchIds, historyResetAt]);
 
   const allValueSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];

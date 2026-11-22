@@ -22,11 +22,8 @@ import {
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
   reconcileEvaluatedMatch,
-  evaluateSingleSelectionOutcome, 
-  formatActualResultDetail,
 } from './services/api';
 import {
-  CURRENT_MODEL_VERSION,
   DEFAULT_MODEL_WEIGHTS,
 } from './engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from './engine/valueBetting';
@@ -50,7 +47,6 @@ import {
 } from './services/telegramNotifications';
 import { CurrencyProvider, normalizeCurrencyCode } from './context/CurrencyContext';
 import {
-  doesEvaluatedRecordPassGlobalFilters,
   doesSignalPassGlobalFilters,
   FilterProvider,
 } from './context/FilterContext';
@@ -534,143 +530,6 @@ export function App() {
     bankroll, weights, profiles, activeProfileId, evaluatedMatches, versions, auditLogs, watchlist, oddsApiKey,
   ]);
 
-  // 🚨 RECTIFICACIÓN FORENSE: Auto-Corrección del Pasado, Presente y Telegram
-  useEffect(() => {
-    if (matches.length === 0) return;
-
-    const matchById = new Map(matches.map((m) => [m.id, m]));
-    const liveMatchByName = new Map(matches.map((m) => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m]));
-
-    // 1. RECTIFICAR EL HISTORIAL GENERAL (Pasado y Presente)
-    setEvaluatedMatches((prev) => {
-      if (prev.length === 0) return prev;
-
-      const validPrev = deduplicateEvaluatedMatches(
-        prev
-          .filter((rec) => !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt))
-          .map((rec) => {
-            const freshMatch = matchById.get(rec.matchId) || liveMatchByName.get(rec.matchName);
-            return reconcileEvaluatedMatch(rec, freshMatch, bankroll.currency, activeProfile);
-          })
-      );
-
-      const eligibleMatches = matches.filter(
-        (m) =>
-          m.status === 'finished' &&
-          !isRecordDismissedByReset(m.id, `${m.homeTeam.name} vs ${m.awayTeam.name}`, m.date, dismissedMatchIds, historyResetAt)
-      );
-
-      const autoEval = evaluateFinishedMatchesAutomatically(
-        eligibleMatches,
-        validPrev,
-        weights,
-        bankroll,
-        activeProfile
-      );
-
-      const finalResult = deduplicateEvaluatedMatches(
-        autoEval.newEvaluations.length > 0
-          ? [...autoEval.newEvaluations, ...validPrev]
-          : validPrev
-      );
-
-      // CONTROL DE BUCLE: Solo actualizar si realmente hay cambios
-      let hasChanges = prev.length !== finalResult.length;
-      if (!hasChanges) {
-        for (let i = 0; i < finalResult.length; i++) {
-          if (
-            prev[i]?.status !== finalResult[i]?.status ||
-            prev[i]?.profitOrLoss !== finalResult[i]?.profitOrLoss ||
-            prev[i]?.actualResultDetail !== finalResult[i]?.actualResultDetail
-          ) {
-            hasChanges = true;
-            break;
-          }
-        }
-      }
-
-      if (hasChanges) {
-        if (autoEval.newEvaluations.length > 0) {
-          Promise.resolve().then(() => {
-            setWeights(autoEval.updatedWeights);
-            if (autoEval.newVersionRecord) setVersions((v) => [autoEval.newVersionRecord!, ...v]);
-            if (autoEval.newAuditLogs.length > 0) setAuditLogs((a) => [...autoEval.newAuditLogs, ...a]);
-          });
-        }
-        return finalResult;
-      }
-      return prev;
-    });
-
-    // 2. RECTIFICAR EL HISTORIAL DE TELEGRAM (Cruce con motor oficial)
-    setTelegramHistory((prevTg) => {
-      if (prevTg.length === 0) return prevTg;
-      let tgChanged = false;
-
-      const repairedTg = prevTg.map((tgRecord) => {
-        const freshMatch = matchById.get(tgRecord.matchId) || liveMatchByName.get(tgRecord.matchName);
-
-        if (freshMatch && freshMatch.status === 'finished') {
-          const homeGoals = freshMatch.homeScore ?? 0;
-          const awayGoals = freshMatch.awayScore ?? 0;
-          const actualCorners = freshMatch.matchStats?.totalCorners ?? 9;
-          const actualCards = freshMatch.matchStats?.totalCards ?? 4;
-
-          const pickStr = String(tgRecord.pick || '').toUpperCase();
-          const isMissingData = (pickStr.includes('CARDS') && actualCards === 0) ||
-                                (pickStr.includes('CORNERS') && actualCorners === 0);
-
-          if (isMissingData) {
-            if (tgRecord.status !== 'anulado') {
-              tgChanged = true;
-              return { ...tgRecord, status: 'anulado', actualResult: 'Datos ESPN incompletos', profitOrLoss: 0 };
-            }
-            return tgRecord;
-          }
-
-          const safePick = tgRecord.pick || '1';
-          const safeSelection = tgRecord.selectionName || '';
-          const safeMatchName = tgRecord.matchName || '';
-
-          const { won, isVoid } = evaluateSingleSelectionOutcome(
-            safePick, safeSelection, safeMatchName,
-            homeGoals, awayGoals, actualCorners, actualCards
-          );
-
-          const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-          const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * 1500) : -1500;
-
-          const safeMatchStats = {
-            ...(freshMatch.matchStats || {}),
-            totalCorners: actualCorners,
-            totalCards: actualCards
-          };
-
-          const formattedResult = formatActualResultDetail(
-            safePick, safeSelection, `${homeGoals}-${awayGoals}`,
-            safeMatchStats,
-            safeMatchName
-          );
-
-          if (tgRecord.status !== newStatus || tgRecord.actualResult !== formattedResult) {
-            tgChanged = true;
-            return { ...tgRecord, status: newStatus, actualResult: formattedResult, profitOrLoss: newProfit };
-          }
-        }
-        return tgRecord;
-      });
-
-      if (tgChanged) {
-        if (currentUserEmail) {
-          upstashSet('telegram_history', repairedTg, currentUserEmail);
-        }
-        return repairedTg;
-      }
-      return prevTg;
-    });
-
-  }, [matches, activeProfile, bankroll.currency, dismissedMatchIds, historyResetAt, currentUserEmail]);
-
   // Auto-sync with Upstash by connected email
   useEffect(() => {
     if (!currentUserEmail) return;
@@ -832,6 +691,46 @@ export function App() {
   const todayMatches = useMemo(() => {
     return matches.filter(m => isMatchToday(m.date));
   }, [matches]);
+
+  useEffect(() => {
+    if (matches.length === 0) return;
+    const matchById = new Map(matches.map((m) => [m.id, m]));
+    setEvaluatedMatches((prev) => {
+      const validPrev = deduplicateEvaluatedMatches(
+        prev
+          .filter(
+            (rec) =>
+              !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt)
+          )
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+      );
+
+      const eligibleMatches = matches.filter(
+        (m) =>
+          !isRecordDismissedByReset(
+            m.id,
+            `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+            m.date,
+            dismissedMatchIds,
+            historyResetAt
+          )
+      );
+
+      const autoEval = evaluateFinishedMatchesAutomatically(
+        eligibleMatches,
+        validPrev,
+        weights,
+        bankroll,
+        activeProfile
+      );
+
+      return deduplicateEvaluatedMatches(
+        autoEval.newEvaluations.length > 0
+          ? [...autoEval.newEvaluations, ...validPrev]
+          : validPrev
+      );
+    });
+  }, [activeProfile, matches, dismissedMatchIds, historyResetAt]);
 
   const allValueSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];

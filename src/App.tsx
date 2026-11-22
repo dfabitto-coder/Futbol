@@ -366,7 +366,7 @@ export function App() {
     return false;
   };
 
-  // Evaluated matches memory (reconciled & filtered on load to guarantee status, currency scale & global filter compliance)
+  // Evaluated matches memory
   const [evaluatedMatches, setEvaluatedMatches] = useState<EvaluatedMatch[]>(() => {
     try {
       const savedCurr = normalizeCurrencyCode(localStorage.getItem('kvantbet_currency') || 'COP');
@@ -576,11 +576,31 @@ export function App() {
         });
       }
 
-      return deduplicateEvaluatedMatches(
+      const finalResult = deduplicateEvaluatedMatches(
         autoEval.newEvaluations.length > 0
           ? [...autoEval.newEvaluations, ...validPrev]
           : validPrev
       );
+
+      // 🛡️ CONTROL DE BUCLE INFINITO: Comprobar si realmente hubo cambios
+      let hasChanges = prev.length !== finalResult.length;
+      if (!hasChanges) {
+        for (let i = 0; i < finalResult.length; i++) {
+          if (
+            prev[i]?.status !== finalResult[i]?.status ||
+            prev[i]?.profitOrLoss !== finalResult[i]?.profitOrLoss ||
+            prev[i]?.actualResultDetail !== finalResult[i]?.actualResultDetail
+          ) {
+            hasChanges = true;
+            break;
+          }
+        }
+      }
+
+      // Si nada cambió, devolvemos la misma referencia para romper el bucle y evitar pantalla en negro
+      if (!hasChanges) return prev;
+
+      return finalResult;
     });
 
     // 2. RECTIFICAR EL HISTORIAL DE TELEGRAM (Cruce con motor oficial)

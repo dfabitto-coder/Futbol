@@ -27,6 +27,7 @@ import {
   formatActualResultDetail,
   formatMatchWinnerSummary,
   reconcileEvaluatedMatch,
+  evaluateSingleSelectionOutcome,
 } from '../../services/api';
 
 interface ModelLearningTabProps {
@@ -51,7 +52,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
   const [visibleCount, setVisibleCount] = useState<number>(15);
 
-  // Reconcile every record against its real match statistics, active global filters, and deduplicate 1 pick per match
+  // 1. Reconciliamos el historial general
   const reconciledMatches = useMemo(
     () =>
       deduplicateEvaluatedMatches(
@@ -68,8 +69,76 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
   const totalPnL = reconciledMatches.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
 
-  // 🚨 MÉTRICAS EXCLUSIVAS PARA TELEGRAM (Solo Tasa de Acierto)
-  const tgEvaluated = (telegramHistory || []).filter(
+  // 2. 🚨 AUDITORÍA FORENSE EN CALIENTE PARA TELEGRAM
+  // Evaluamos el historial de Telegram aquí mismo, sin tocar el estado global de App.tsx
+  const auditedTelegramHistory = useMemo(() => {
+    if (!telegramHistory || telegramHistory.length === 0) return [];
+
+    const matchById = new Map(evaluatedMatches.map((m) => [m.matchId || m.id, m]));
+    const matchByName = new Map(evaluatedMatches.map((m) => [m.matchName, m]));
+
+    return telegramHistory.map((tgRecord) => {
+      // Si ya está anulado o no tiene pick, lo dejamos igual
+      if (tgRecord.status === 'anulado' || !tgRecord.pick) return tgRecord;
+
+      // Buscar el partido en el historial evaluado
+      const evalRecord = matchById.get(tgRecord.matchId) || matchByName.get(tgRecord.matchName);
+
+      if (evalRecord && evalRecord.matchStats) {
+        const homeGoals = evalRecord.matchStats.homeGoals ?? 0;
+        const awayGoals = evalRecord.matchStats.awayGoals ?? 0;
+        const actualCorners = evalRecord.matchStats.totalCorners ?? 9;
+        const actualCards = evalRecord.matchStats.totalCards ?? 4;
+
+        // Filtro de integridad (0 tarjetas/córners = anulado)
+        const pickStr = String(tgRecord.pick).toUpperCase();
+        const isMissingData = (pickStr.includes('CARDS') && actualCards === 0) ||
+                              (pickStr.includes('CORNERS') && actualCorners === 0);
+
+        if (isMissingData) {
+          return {
+            ...tgRecord,
+            status: 'anulado',
+            actualResult: 'Datos de ESPN incompletos',
+            profitOrLoss: 0,
+          };
+        }
+
+        // Evaluación oficial
+        const { won, isVoid } = evaluateSingleSelectionOutcome(
+          tgRecord.pick,
+          tgRecord.selectionName,
+          tgRecord.matchName,
+          homeGoals,
+          awayGoals,
+          actualCorners,
+          actualCards
+        );
+
+        const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
+        const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * 1500) : -1500;
+
+        const formattedResult = formatActualResultDetail(
+          tgRecord.pick,
+          tgRecord.selectionName,
+          `${homeGoals}-${awayGoals}`,
+          { ...evalRecord.matchStats, totalCorners: actualCorners, totalCards: actualCards },
+          tgRecord.matchName
+        );
+
+        return {
+          ...tgRecord,
+          status: newStatus,
+          actualResult: formattedResult,
+          profitOrLoss: newProfit,
+        };
+      }
+      return tgRecord;
+    });
+  }, [telegramHistory, evaluatedMatches]);
+
+  // 3. Métricas de Telegram basadas en la auditoría
+  const tgEvaluated = auditedTelegramHistory.filter(
     (tg) => tg.status === 'ganado' || tg.status === 'perdido'
   );
   const tgWon = tgEvaluated.filter((tg) => tg.status === 'ganado').length;
@@ -120,7 +189,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
 
   return (
     <div className="space-y-4 text-slate-800 dark:text-slate-200">
-      {/* Header and Actions (Matches VariablesAndFiltersTab & SettingsTab) */}
+      {/* Header and Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800">
         <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
           <History className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
@@ -150,14 +219,13 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         </div>
       </div>
 
-      {/* 🚨 Rendimiento de Alertas de Telegram */}
-      {telegramHistory && telegramHistory.length > 0 && (
+      {/* 🚨 Rendimiento de Alertas de Telegram (Con Auditoría en Caliente) */}
+      {auditedTelegramHistory.length > 0 && (
         <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/30 mb-6">
           <h3 className="font-bold text-sm text-indigo-900 dark:text-indigo-100 flex items-center gap-2 mb-3">
             <span>📱 Rendimiento de Alertas de Telegram</span>
           </h3>
           
-          {/* Tarjeta Única: Tasa de Acierto */}
           <div className="mb-4">
             <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-indigo-900/50 shadow-sm flex items-center justify-between">
               <div className="text-[11px] uppercase tracking-wider font-bold text-indigo-500 dark:text-indigo-400">
@@ -175,12 +243,12 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </div>
 
           <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
-            {telegramHistory.slice(0, 30).map((tg, i) => (
+            {auditedTelegramHistory.slice(0, 30).map((tg, i) => (
               <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
                 <div>
                   <div className="font-semibold">{tg.matchName}</div>
                   <div className="text-slate-500">{tg.selectionName} @{tg.odds}</div>
-                  {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>} 
+                  {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>}
                 </div>
                 <div className="text-right">
                   <span className={`px-2 py-0.5 rounded font-bold uppercase ${
@@ -196,7 +264,6 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           </div>
         </div>
       )}
-      {/* FIN DEL BLOQUE DE TELEGRAM */}
 
       {/* Confirmation Modal for Reset */}
       {showResetConfirm && (
@@ -226,7 +293,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         </div>
       )}
 
-      {/* 3 Clean Metrics (Styled identically to VariablesAndFiltersTab & SettingsTab cards) */}
+      {/* 3 Clean Metrics (Global) */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 shadow-xs space-y-1">
           <div className="flex items-center justify-between text-xs">
@@ -263,7 +330,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         </div>
       </div>
 
-      {/* Filter and List Card (Matches VariablesAndFiltersTab section card) */}
+      {/* Filter and List Card */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

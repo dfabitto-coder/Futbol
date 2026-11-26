@@ -448,6 +448,7 @@ export function App() {
           if (cloudData) {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
             if (cloudData.weights) setWeights(cloudData.weights);
+            if (cloudData.oddsApiKey) setOddsApiKey(cloudData.oddsApiKey);
             if (cloudData.profiles && cloudData.profiles.length > 0) {
               setProfiles(cloudData.profiles);
             }

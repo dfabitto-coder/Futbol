@@ -1035,6 +1035,7 @@ export function App() {
           if (cloudData) {
             if (cloudData.bankroll) setBankroll(cloudData.bankroll);
             if (cloudData.weights) setWeights(cloudData.weights);
+            if (cloudData.oddsApiKey) setOddsApiKey(cloudData.oddsApiKey);
             if (cloudData.records) {
               setEvaluatedMatches(
                 cloudData.records.map((rec) =>

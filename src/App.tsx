@@ -556,6 +556,7 @@ export function App() {
           versions,
           auditLog: auditLogs,
           watchlist,
+          oddsApiKey,
         });
         setLastSyncedAt(new Date().toISOString());
       } catch (err) {

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react'; // 🛡️ FIX SYNC: Agregado useRef
 import {
   AuditLogEntry,
   BankrollSettings,
@@ -192,6 +192,9 @@ const DEFAULT_PROFILES: SearchProfile[] = [
 ];
 
 export function App() {
+  // 🛡️ FIX SYNC: Candado para evitar que la app sobrescriba Upstash con datos vacíos al iniciar sesión
+  const isHydrated = useRef(false);
+
   // Navigation: 5 streamlined tabs
   const [activeTab, setActiveTab] = useState<MainTabId>('top5');
   const [selectedLeague, setSelectedLeague] = useState<LeagueId | 'all'>('all');
@@ -499,8 +502,15 @@ export function App() {
         })
         .catch((err) => {
           console.error('Error loading Upstash data by email:', err);
+        })
+        .finally(() => {
+           // 🛡️ FIX SYNC: Abrimos el candado tras cargar los datos iniciales
+           setTimeout(() => { isHydrated.current = true; }, 1000);
         });
+    } else {
+      isHydrated.current = true;
     }
+    
     // Load Telegram notification schedule from Upstash
     loadNotificationConfigFromFirestore(email)
       .then((cloudNotif) => {
@@ -532,7 +542,9 @@ export function App() {
 
   // Auto-sync with Upstash by connected email
   useEffect(() => {
-    if (!currentUserEmail) return;
+    // 🛡️ FIX SYNC: Si no está hidratado, bloqueamos el guardado automático
+    if (!currentUserEmail || !isHydrated.current) return;
+    
     const timeout = setTimeout(async () => {
       try {
         setIsAutoSaving(true);
@@ -1013,6 +1025,9 @@ export function App() {
         onClose={() => setIsFirebaseSyncOpen(false)}
         currentUserEmail={currentUserEmail}
         onEmailConnected={(email, cloudData) => {
+          // 🛡️ FIX SYNC: Cerramos el candado antes de conectar un nuevo correo
+          isHydrated.current = false;
+          
           localStorage.setItem('user_email', email);
           setCurrentUserEmail(email);
           if (cloudData) {
@@ -1031,10 +1046,26 @@ export function App() {
             if (cloudData.watchlist) setWatchlist(cloudData.watchlist);
             if (cloudData.notificationConfig) setNotificationConfig(cloudData.notificationConfig);
           }
+
+          // 🛡️ FIX SYNC: Descargar el historial de Telegram al conectar desde otro dispositivo
+          upstashFetch('telegram_history', email)
+            .then((tgData) => {
+              if (tgData && Array.isArray(tgData)) {
+                setTelegramHistory(tgData);
+              } else {
+                setTelegramHistory([]);
+              }
+            })
+            .catch(() => setTelegramHistory([]))
+            .finally(() => {
+              // 🛡️ FIX SYNC: Abrimos el candado para permitir que se guarden los datos nuevos
+              setTimeout(() => { isHydrated.current = true; }, 1000);
+            });
         }}
         onEmailDisconnected={() => {
           localStorage.removeItem('user_email');
           setCurrentUserEmail(null);
+          setTelegramHistory([]);
         }}
         bankroll={bankroll}
         records={evaluatedMatches}

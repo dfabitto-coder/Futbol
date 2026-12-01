@@ -19,6 +19,7 @@ import { useCurrency } from '../context/CurrencyContext';
 
 interface MinimalistHeaderProps {
   bankroll: BankrollSettings;
+  oddsApiRemainingCredits?: number | null;
   currentUserEmail?: string | null;
   onOpenFirebaseSync: () => void;
   onOpenNotifications?: () => void;
@@ -35,6 +36,7 @@ interface MinimalistHeaderProps {
 
 export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
   bankroll,
+  oddsApiRemainingCredits,
   currentUserEmail,
   onOpenFirebaseSync,
   onOpenNotifications,
@@ -65,6 +67,17 @@ export const MinimalistHeader: React.FC<MinimalistHeaderProps> = ({
             <span>•</span>
             <span>{formatCurrency(bankroll.totalBankroll)}</span>
           </span>
+          {oddsApiRemainingCredits !== null && oddsApiRemainingCredits !== undefined && (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-400"
+              title={`Créditos restantes de The Odds API: ${oddsApiRemainingCredits}`}
+            >
+              <span className={oddsApiRemainingCredits <= 50 ? 'text-amber-500' : 'text-emerald-600 dark:text-emerald-400'}>
+                API
+              </span>
+              <span>{oddsApiRemainingCredits}</span>
+            </span>
+          )}
         </div>
 
         {/* Right Actions */}

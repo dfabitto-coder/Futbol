@@ -21,6 +21,7 @@ import {
   enrichMatchesWithEngine,
   evaluateFinishedMatchesAutomatically,
   fetchMatches,
+  fetchOddsApiCredits,
   reconcileEvaluatedMatch,
 } from './services/api';
 import {
@@ -435,6 +436,18 @@ export function App() {
       return '';
     }
   });
+  const [oddsApiCredits, setOddsApiCredits] = useState<{ remaining: number; used: number } | null>(null);
+
+  useEffect(() => {
+    const trimmed = oddsApiKey.trim();
+    if (!trimmed) {
+      setOddsApiCredits(null);
+      return;
+    }
+    fetchOddsApiCredits(trimmed).then((credits) => {
+      if (credits) setOddsApiCredits(credits);
+    });
+  }, [oddsApiKey]);
 
   // Raw matches from API
   const [rawMatches, setRawMatches] = useState<Match[]>([]);
@@ -647,6 +660,11 @@ export function App() {
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
+      if (effectiveOddsKey) {
+        fetchOddsApiCredits(effectiveOddsKey).then((credits) => {
+          if (credits) setOddsApiCredits(credits);
+        });
+      }
     }
   };
 
@@ -919,6 +937,7 @@ export function App() {
       {/* Minimalist Top Header */}
       <MinimalistHeader
         bankroll={bankroll}
+        oddsApiRemainingCredits={oddsApiCredits?.remaining ?? null}
         currentUserEmail={currentUserEmail}
         onOpenFirebaseSync={() => setIsFirebaseSyncOpen(true)}
         onOpenNotifications={() => setIsNotificationsModalOpen(true)}
@@ -1024,6 +1043,7 @@ export function App() {
             onSaveBankroll={setBankroll}
             oddsApiKey={oddsApiKey}
             onSaveOddsApiKey={handleSaveOddsApiKey}
+            onUpdateOddsCredits={setOddsApiCredits}
             currentUserEmail={currentUserEmail || undefined}
             onOpenFirebaseModal={() => setIsFirebaseSyncOpen(true)}
             liveOddsMatchesCount={

@@ -16,8 +16,12 @@ import {
   Wallet,
 } from 'lucide-react';
 import { BankrollSettings, ValidationRecord } from '../types/football';
-import { User } from 'firebase/auth';
 import { PWAInstallButton } from './PWAInstallButton';
+
+interface HeaderUser {
+  email?: string | null;
+  photoURL?: string | null;
+}
 
 interface HeaderProps {
   bankroll: BankrollSettings;
@@ -28,7 +32,7 @@ interface HeaderProps {
   onOpenHistory: () => void;
   onOpenCloudSync: () => void;
   onOpenFirebaseSync: () => void;
-  currentUser: User | null;
+  currentUser: HeaderUser | null;
   isAutoSaving?: boolean;
   onAutoValidate: () => void;
   isValidating: boolean;

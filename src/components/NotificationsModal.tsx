@@ -182,7 +182,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
       const nextConfig = buildPayloadConfig();
       
       // Guardamos en Upstash usando el puente
-      await saveNotificationConfigToFirestore(nextConfig, currentUserEmail);
+      await saveNotificationConfigToFirestore(nextConfig, currentUserEmail ?? null);
       
       // Actualizamos el estado de la App con el objeto local (evita el undefined)
       onSaveConfig(nextConfig);
@@ -208,7 +208,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
       const currentConfig = buildPayloadConfig();
       
       // Guardamos en Upstash
-      await saveNotificationConfigToFirestore(currentConfig, currentUserEmail);
+      await saveNotificationConfigToFirestore(currentConfig, currentUserEmail ?? null);
       onSaveConfig(currentConfig);
 
       // Enviamos a Telegram usando el objeto local

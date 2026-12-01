@@ -68,7 +68,8 @@ const upstashFetch = async (key: string, email: string | null) => {
       headers: { Authorization: `Bearer ${token}` },
     });
     const data = await res.json();
-    return data.result ? JSON.parse(data.result) : null;
+    if (!data.result) return null;
+    return typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
   } catch (err) {
     console.error('Error leyendo Upstash:', err);
     return null;
@@ -659,15 +660,17 @@ export function App() {
     loadMatches(false);
   }, [selectedLeague]);
 
-  const matches = useMemo(() => {
-    const espnEnriched = enrichMatchesWithEngine(
+  const espnEnriched = useMemo(() => {
+    return enrichMatchesWithEngine(
       rawMatches,
       weights,
       bankroll,
       activeProfile.top5Count || 5,
       activeProfile
     );
+  }, [rawMatches, weights, bankroll, activeProfile]);
 
+  const matches = useMemo(() => {
     const historyAsMatches: Match[] = evaluatedMatches.map((rec) => {
       const existingEspnMatch = espnEnriched.find((m) => m.id === rec.matchId);
       if (existingEspnMatch) return existingEspnMatch;
@@ -700,15 +703,15 @@ export function App() {
     espnEnriched.forEach(m => allMatchesMap.set(m.id, m));
 
     return Array.from(allMatchesMap.values());
-  }, [rawMatches, weights, bankroll, activeProfile, evaluatedMatches]);
+  }, [espnEnriched, evaluatedMatches]);
 
   const todayMatches = useMemo(() => {
     return matches.filter(m => isMatchToday(m.date));
   }, [matches]);
 
   useEffect(() => {
-    if (matches.length === 0) return;
-    const matchById = new Map(matches.map((m) => [m.id, m]));
+    if (espnEnriched.length === 0) return;
+    const matchById = new Map(espnEnriched.map((m) => [m.id, m]));
     setEvaluatedMatches((prev) => {
       const validPrev = deduplicateEvaluatedMatches(
         prev
@@ -719,7 +722,7 @@ export function App() {
           .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
       );
 
-      const eligibleMatches = matches.filter(
+      const eligibleMatches = espnEnriched.filter(
         (m) =>
           !isRecordDismissedByReset(
             m.id,
@@ -738,13 +741,22 @@ export function App() {
         activeProfile
       );
 
-      return deduplicateEvaluatedMatches(
+      const nextList = deduplicateEvaluatedMatches(
         autoEval.newEvaluations.length > 0
           ? [...autoEval.newEvaluations, ...validPrev]
           : validPrev
       );
+
+      if (
+        nextList.length === prev.length &&
+        JSON.stringify(nextList) === JSON.stringify(prev)
+      ) {
+        return prev;
+      }
+
+      return nextList;
     });
-  }, [activeProfile, matches, dismissedMatchIds, historyResetAt]);
+  }, [activeProfile, espnEnriched, dismissedMatchIds, historyResetAt]);
 
   const allValueSignals = useMemo(() => {
     const list: ValueEdgeSignal[] = [];

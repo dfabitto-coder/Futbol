@@ -4,7 +4,7 @@
   "framework": "vite",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!assets/|sw\\.js|workbox-|manifest\\.webmanifest|icon|apple-touch-icon).*)",
       "destination": "/index.html"
     }
   ]

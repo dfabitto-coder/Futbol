@@ -289,10 +289,10 @@ export function evaluateAllMarketsForMatch(
   const f = rec.usedFactors;
   const lambda =
     freshMatch?.prediction?.expectedHomeGoals ??
-    Math.max(0.75, Math.min(2.6, 1.45 + ((f?.xGAttackScore ?? 65) - 55) * 0.015));
+    Math.max(0.75, Math.min(2.6, 1.45 + ((f?.xGAttackFactor ?? 65) - 55) * 0.015));
   const mu =
     freshMatch?.prediction?.expectedAwayGoals ??
-    Math.max(0.60, Math.min(2.2, 1.15 - ((f?.xGDefenseScore ?? 60) - 55) * 0.012));
+    Math.max(0.60, Math.min(2.2, 1.15 - ((f?.xGDefenseFactor ?? 60) - 55) * 0.012));
 
   const dc = calculateDixonColes(lambda, mu, -0.11);
 

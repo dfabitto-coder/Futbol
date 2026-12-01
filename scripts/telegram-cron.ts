@@ -141,8 +141,8 @@ async function runCloudCron() {
     // Mapas para buscar de forma rápida (por si ESPN ya no tiene el partido, usamos userData.records)
     const matchById = new Map(enrichedMatches.map(m => [m.id, m]));
     const matchByName = new Map(enrichedMatches.map(m => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m]));
-    const historyById = new Map((userData?.records || []).map((r: any) => [r.matchId, r]));
-    const historyByName = new Map((userData?.records || []).map((r: any) => [r.matchName, r]));
+    const historyById = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchId, r]));
+    const historyByName = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchName, r]));
 
     const updatedTgHistory = tgHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord;

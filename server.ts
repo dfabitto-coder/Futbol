@@ -440,7 +440,7 @@ async function fetchOddsApiData(sportKey: string, apiKey: string, forceRefresh: 
   try {
     const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(
       cleanKey
-    )}&regions=eu,uk,us&markets=h2h,totals&oddsFormat=decimal`;
+    )}&regions=eu&markets=h2h,totals&oddsFormat=decimal`;
     const res = await fetch(url);
     if (!res.ok) {
       console.warn(`The Odds API returned ${res.status} for ${sportKey}`);

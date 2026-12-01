@@ -608,7 +608,12 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
         if (Date.now() - parsed.timestamp < CLIENT_CACHE_TTL_MS && Array.isArray(parsed.matches)) {
           let cachedMatches = parsed.matches;
           if (oddsApiKey) {
-            cachedMatches = await hydrateMatchesWithLiveOddsApi(cachedMatches, oddsApiKey, false);
+            cachedMatches = await hydrateMatchesWithLiveOddsApi(
+              cachedMatches,
+              oddsApiKey,
+              false,
+              activeProfile?.selectedLeagues
+            );
           }
           return enrichMatchesWithEngine(cachedMatches, weights, bankroll, top5Count, activeProfile);
         }
@@ -656,7 +661,12 @@ export async function fetchMatches(options: FetchMatchesOptions = {}): Promise<M
 
   // Ensure direct client hydration with The Odds API whenever a key is configured
   if (oddsApiKey) {
-    rawMatches = await hydrateMatchesWithLiveOddsApi(rawMatches, oddsApiKey, forceRefresh);
+    rawMatches = await hydrateMatchesWithLiveOddsApi(
+      rawMatches,
+      oddsApiKey,
+      forceRefresh,
+      activeProfile?.selectedLeagues
+    );
   }
 
   const enriched = enrichMatchesWithEngine(rawMatches, weights, bankroll, top5Count, activeProfile);

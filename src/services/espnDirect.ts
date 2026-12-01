@@ -830,7 +830,81 @@ export function extractBookmakerOddsFromEvent(matched: any): any[] {
   return oddsList;
 }
 
+const ODDS_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 horas
+const ODDS_CACHE_PREFIX = 'kvantbet_odds_cache_v1_';
 const clientOddsApiCache: Record<string, { timestamp: number; data: any[] }> = {};
+
+function getUpstashCredentials(): { url?: string; token?: string } {
+  try {
+    const env = (import.meta as any)?.env;
+    return {
+      url: env?.VITE_UPSTASH_REDIS_REST_URL,
+      token: env?.VITE_UPSTASH_REDIS_REST_TOKEN,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function readLocalOddsCache(cacheKey: string): { timestamp: number; data: any[] } | null {
+  const mem = clientOddsApiCache[cacheKey];
+  if (mem && Date.now() - mem.timestamp < ODDS_CACHE_TTL_MS) {
+    return mem;
+  }
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${ODDS_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.timestamp === 'number' && Array.isArray(parsed.data)) {
+      if (Date.now() - parsed.timestamp < ODDS_CACHE_TTL_MS) {
+        clientOddsApiCache[cacheKey] = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function writeLocalOddsCache(cacheKey: string, entry: { timestamp: number; data: any[] }): void {
+  clientOddsApiCache[cacheKey] = entry;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(`${ODDS_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
+  } catch {}
+}
+
+async function readUpstashOddsCache(cacheKey: string): Promise<{ timestamp: number; data: any[] } | null> {
+  const { url, token } = getUpstashCredentials();
+  if (!url || !token) return null;
+  try {
+    const res = await fetch(`${url}/get/odds_cache:${cacheKey}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json.result) return null;
+    const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
+    if (parsed && typeof parsed.timestamp === 'number' && Array.isArray(parsed.data)) {
+      if (Date.now() - parsed.timestamp < ODDS_CACHE_TTL_MS) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+async function writeUpstashOddsCache(cacheKey: string, entry: { timestamp: number; data: any[] }): Promise<void> {
+  const { url, token } = getUpstashCredentials();
+  if (!url || !token) return;
+  try {
+    await fetch(`${url}/set/odds_cache:${cacheKey}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(entry),
+    });
+  } catch {}
+}
 
 export async function fetchOddsApiDirectClient(
   sportKey: string,
@@ -841,22 +915,28 @@ export async function fetchOddsApiDirectClient(
   if (!cleanKey || !sportKey) return [];
 
   const cacheKey = `${sportKey}_${cleanKey.slice(0, 8)}`;
-  if (!forceRefresh && clientOddsApiCache[cacheKey]) {
-    const entry = clientOddsApiCache[cacheKey];
-    if (Date.now() - entry.timestamp < 20 * 60 * 1000 && entry.data.length > 0) {
-      return entry.data;
+  if (!forceRefresh) {
+    const localCached = readLocalOddsCache(cacheKey);
+    if (localCached) return localCached.data;
+
+    const upstashCached = await readUpstashOddsCache(cacheKey);
+    if (upstashCached) {
+      writeLocalOddsCache(cacheKey, upstashCached);
+      return upstashCached.data;
     }
   }
 
   try {
     const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(
       cleanKey
-    )}&regions=eu,uk,us&markets=h2h,totals&oddsFormat=decimal`;
+    )}&regions=eu&markets=h2h,totals&oddsFormat=decimal`;
     const res = await fetch(url);
     if (!res.ok) return [];
     const data = await res.json();
-    if (Array.isArray(data) && data.length > 0) {
-      clientOddsApiCache[cacheKey] = { timestamp: Date.now(), data };
+    if (Array.isArray(data)) {
+      const entry = { timestamp: Date.now(), data };
+      writeLocalOddsCache(cacheKey, entry);
+      writeUpstashOddsCache(cacheKey, entry);
       return data;
     }
     return [];
@@ -868,15 +948,28 @@ export async function fetchOddsApiDirectClient(
 export async function hydrateMatchesWithLiveOddsApi(
   matches: any[],
   oddsApiKey: string,
-  forceRefresh: boolean = false
+  forceRefresh: boolean = false,
+  allowedLeagues?: LeagueId[]
 ): Promise<any[]> {
   const cleanKey = (oddsApiKey || '').trim();
   if (!cleanKey || !Array.isArray(matches) || matches.length === 0) return matches;
 
+  const nowMs = Date.now();
+  const hasLeagueFilter = Array.isArray(allowedLeagues) && allowedLeagues.length > 0;
+
   const activeLeagueIds = Array.from(
     new Set(
       matches
-        .filter((m) => m.status !== 'finished' && !m.odds?.some((o: any) => o.isLiveOddsApi))
+        .filter((m) => {
+          if (m.status === 'finished') return false;
+          if (!forceRefresh && m.odds?.some((o: any) => o.isLiveOddsApi)) return false;
+          if (hasLeagueFilter && !allowedLeagues!.includes(m.leagueId)) return false;
+          if (m.date) {
+            const diffHours = (new Date(m.date).getTime() - nowMs) / (1000 * 60 * 60);
+            if (Number.isFinite(diffHours) && (diffHours < -4 || diffHours > 48)) return false;
+          }
+          return true;
+        })
         .map((m) => m.leagueId as LeagueId)
     )
   );

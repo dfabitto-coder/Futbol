@@ -21,6 +21,7 @@ import {
   SupportedCurrency,
   useCurrency,
 } from '../../context/CurrencyContext';
+import { fetchOddsApiCredits } from '../../services/api'; // 🚨 NUEVA IMPORTACIÓN
 
 interface SettingsTabProps {
   bankroll: BankrollSettings;
@@ -62,6 +63,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       : null
   );
 
+  // 🚨 NUEVO ESTADO PARA LOS CRÉDITOS
+  const [apiCredits, setApiCredits] = useState<{ remaining: number; used: number } | null>(null);
+
+  // 🚨 NUEVO EFECTO: Consultar créditos al cargar la pestaña
+  useEffect(() => {
+    if (oddsApiKey?.trim()) {
+      fetchOddsApiCredits(oddsApiKey).then((credits) => {
+        if (credits) setApiCredits(credits);
+      });
+    }
+  }, [oddsApiKey]);
+
   useEffect(() => {
     setTempApiKey(oddsApiKey);
   }, [oddsApiKey]);
@@ -88,7 +101,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleCurrencyChange = (nextCurrency: SupportedCurrency) => {
     setCurrency(nextCurrency);
-    // Adjust bankroll scale automatically if switching from default 1000 EUR/USD to COP or vice versa
     let adjustedTotal = tempBankroll.totalBankroll;
     if (nextCurrency === 'COP' && adjustedTotal <= 10000) {
       adjustedTotal = 1500000;
@@ -120,8 +132,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         ok: true,
         message: `Clave guardada (${trimmedKey.slice(0, 6)}••••) • Actualizando cuotas en vivo de The Odds API...`,
       });
+      // Refrescar créditos al guardar
+      fetchOddsApiCredits(trimmedKey).then((c) => { if (c) setApiCredits(c); });
     } else {
       setKeyStatus(null);
+      setApiCredits(null);
     }
     setSavedFeedback('Ajustes guardados y cuotas actualizadas');
     setTimeout(() => setSavedFeedback(''), 2500);
@@ -136,18 +151,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setIsTestingKey(true);
     setKeyStatus(null);
     try {
-      const res = await fetch(`https://api.the-odds-api.com/v4/sports/?apiKey=${encodeURIComponent(trimmedKey)}`);
-      if (res.ok) {
-        const remaining = res.headers.get('x-requests-remaining') || '500';
+      // 🚨 Usamos la función oficial del Paso 1
+      const credits = await fetchOddsApiCredits(trimmedKey);
+      
+      if (credits) {
         onSaveOddsApiKey(trimmedKey);
+        setApiCredits(credits);
         setKeyStatus({
           ok: true,
-          message: `Conexión exitosa con The Odds API (Peticiones restantes: ${remaining}) • Sincronizando cuotas reales...`,
+          message: `Conexión exitosa con The Odds API • Sincronizando cuotas reales...`,
         });
       } else {
         setKeyStatus({
           ok: false,
-          message: `Clave no válida o límite excedido (Error ${res.status}).`,
+          message: `Clave no válida o límite excedido.`,
         });
       }
     } catch (err: any) {
@@ -261,7 +278,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 value={tempBankroll.totalBankroll}
                 onChange={(e) => {
                   let nextVal = Number(e.target.value);
-                  // Forzar mínimo de 50.000 COP
                   if (currency === 'COP' && nextVal < 50000) {
                     nextVal = 50000;
                   }
@@ -423,6 +439,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               {isTestingKey ? 'Verificando...' : 'Probar Conexión'}
             </button>
           </div>
+
+          {/* 🚨 NUEVO WIDGET: Mostrar créditos disponibles */}
+          {apiCredits && (
+            <div className="flex gap-4 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
+              <div>
+                <span className="text-[10px] text-emerald-700 dark:text-emerald-400 uppercase font-bold block">Peticiones Restantes</span>
+                <span className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">{apiCredits.remaining}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-bold block">Peticiones Usadas</span>
+                <span className="font-mono text-sm font-bold text-slate-700 dark:text-slate-300">{apiCredits.used}</span>
+              </div>
+            </div>
+          )}
 
           {keyStatus && (
             <div

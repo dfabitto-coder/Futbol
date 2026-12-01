@@ -1147,3 +1147,33 @@ export async function fetchHistoricalMatches(leagueId = 'eng.1'): Promise<Match[
     return [];
   }
 }
+// ============================================================================
+// 🎯 NUEVO: Función para consultar los créditos de The Odds API
+// ============================================================================
+export async function fetchOddsApiCredits(apiKey: string): Promise<{ remaining: number; used: number } | null> {
+  if (!apiKey || apiKey.trim() === '') return null;
+
+  try {
+    // Usamos el endpoint de deportes, que es GRATUITO y no consume créditos
+    const response = await fetch(
+      `https://api.the-odds-api.com/v4/sports?apiKey=${apiKey.trim()}`
+    );
+
+    if (!response.ok) {
+      console.warn('No se pudieron obtener los créditos de Odds API');
+      return null;
+    }
+
+    // Los datos están en los encabezados (headers), no en el cuerpo
+    const remainingStr = response.headers.get('x-requests-remaining');
+    const usedStr = response.headers.get('x-requests-used');
+
+    return {
+      remaining: remainingStr ? parseInt(remainingStr, 10) : 0,
+      used: usedStr ? parseInt(usedStr, 10) : 0,
+    };
+  } catch (error) {
+    console.error('Error al conectar con The Odds API para créditos:', error);
+    return null;
+  }
+}

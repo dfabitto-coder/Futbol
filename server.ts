@@ -597,6 +597,71 @@ function extractEspnMatchStatsServer(event: any, homeComp: any, awayComp: any) {
   };
 }
 
+function americanToDecimalOddsServer(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const str = String(raw).trim().toUpperCase();
+  if (!str) return undefined;
+  if (str === 'EVEN' || str === 'EV' || str === 'PK') return 2.0;
+  const num = Number(str.replace(/^\+/, ''));
+  if (!Number.isFinite(num) || num === 0) return undefined;
+  const dec = num >= 100 ? 1 + num / 100 : num <= -100 ? 1 + 100 / Math.abs(num) : NaN;
+  return Number.isFinite(dec) && dec > 1.01 ? Number(dec.toFixed(2)) : undefined;
+}
+
+function extractEspnCompetitionOddsServer(comp: any): any[] {
+  const rawOddsList: any[] = Array.isArray(comp?.odds) ? comp.odds : [];
+  const parsed: any[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const odd of rawOddsList) {
+    if (!odd || typeof odd !== 'object') continue;
+    const home =
+      americanToDecimalOddsServer(odd.moneyline?.home?.close?.odds) ??
+      americanToDecimalOddsServer(odd.moneyline?.home?.open?.odds) ??
+      americanToDecimalOddsServer(odd.homeTeamOdds?.moneyLine);
+    const draw =
+      americanToDecimalOddsServer(odd.moneyline?.draw?.close?.odds) ??
+      americanToDecimalOddsServer(odd.moneyline?.draw?.open?.odds) ??
+      americanToDecimalOddsServer(odd.drawOdds?.moneyLine);
+    const away =
+      americanToDecimalOddsServer(odd.moneyline?.away?.close?.odds) ??
+      americanToDecimalOddsServer(odd.moneyline?.away?.open?.odds) ??
+      americanToDecimalOddsServer(odd.awayTeamOdds?.moneyLine);
+
+    if (!home || !draw || !away) continue;
+
+    const totalLine = String(odd.total?.over?.close?.line || odd.total?.over?.open?.line || '');
+    const is25Line = Number(odd.overUnder) === 2.5 || totalLine.includes('2.5');
+    const over25 = is25Line
+      ? americanToDecimalOddsServer(odd.total?.over?.close?.odds) ??
+        americanToDecimalOddsServer(odd.total?.over?.open?.odds)
+      : undefined;
+    const under25 = is25Line
+      ? americanToDecimalOddsServer(odd.total?.under?.close?.odds) ??
+        americanToDecimalOddsServer(odd.total?.under?.open?.odds)
+      : undefined;
+
+    const openingHome = americanToDecimalOddsServer(odd.moneyline?.home?.open?.odds);
+    const openingDraw = americanToDecimalOddsServer(odd.moneyline?.draw?.open?.odds);
+    const openingAway = americanToDecimalOddsServer(odd.moneyline?.away?.open?.odds);
+
+    parsed.push({
+      bookmaker: odd.provider?.displayName || odd.provider?.name || 'DraftKings',
+      home,
+      draw,
+      away,
+      ...(over25 ? { over25 } : {}),
+      ...(under25 ? { under25 } : {}),
+      ...(openingHome ? { openingHome } : {}),
+      ...(openingDraw ? { openingDraw } : {}),
+      ...(openingAway ? { openingAway } : {}),
+      lastUpdated: nowIso,
+      isEspnOdds: true,
+    });
+  }
+  return parsed;
+}
+
 // Map ESPN event to our unified match model
 function transformEspnEvent(event: any, league: any, standings: Record<string, any>, oddsApiList?: any[]): any {
   const comp = event.competitions?.[0];
@@ -761,9 +826,13 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     }
   }
 
-  // Fallback to high-fidelity calibrated benchmark odds
+  // Fallback to real ESPN competition odds, then calibrated benchmark odds
   if (oddsList.length === 0) {
-    oddsList = generateBenchmarkOdds(homeName, awayName, homeStats.eloRating, awayStats.eloRating);
+    const espnRealOdds = extractEspnCompetitionOddsServer(comp);
+    oddsList =
+      espnRealOdds.length > 0
+        ? espnRealOdds
+        : generateBenchmarkOdds(homeName, awayName, homeStats.eloRating, awayStats.eloRating);
   }
 
   return {

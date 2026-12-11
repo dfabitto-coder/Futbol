@@ -115,40 +115,7 @@ async function runCloudCron() {
 
   const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
 
-  // 4. EVALUAR TERMINADOS
-  if (userData) {
-    console.log('[Cloud Cron] Evaluando partidos finalizados y actualizando historial...');
-    const previousRecords = userData.records || [];
-    const currentWeights = userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
-    
-    const autoEval = evaluateFinishedMatchesAutomatically(
-      enrichedMatches,
-      previousRecords,
-      currentWeights,
-      bankroll,
-      activeProfile
-    );
-
-    if (autoEval.newEvaluations.length > 0 || autoEval.newVersionRecord) {
-      console.log(`[Cloud Cron] Se evaluaron ${autoEval.newEvaluations.length} partidos nuevos. Guardando en Upstash...`);
-      
-      userData.records = [...autoEval.newEvaluations, ...previousRecords];
-      userData.weights = autoEval.updatedWeights;
-      
-      if (autoEval.newVersionRecord) {
-        userData.versions = [autoEval.newVersionRecord, ...(userData.versions || [])];
-      }
-      if (autoEval.newAuditLogs.length > 0) {
-        userData.auditLog = [...autoEval.newAuditLogs, ...(userData.auditLog || [])];
-      }
-
-      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
-    } else {
-      console.log('[Cloud Cron] No hay partidos nuevos terminados para evaluar.');
-    }
-  }
-
-  // 🚨 4.5 AUDITORÍA FORENSE DE TELEGRAM EN LA NUBE (Sin datos inventados + Brier + Calibración no duplicada)
+  // 🚨 4. AUDITORÍA FORENSE Y CALIBRACIÓN DE TELEGRAM PRIMERO (Usa exclusivamente la instantánea original pre-partido)
   console.log('[Cloud Cron] Auditando historial de Telegram pendiente...');
   let tgHistory: any[] = [];
   try {
@@ -160,6 +127,11 @@ async function runCloudCron() {
   let updatedTgHistory = tgHistory;
   const calibratedMatchIds = new Set<string>(
     (userData?.records || []).map((r: any) => r.matchId).filter(Boolean)
+  );
+  const telegramSnapshotMatchIds = new Set<string>(
+    tgHistory
+      .filter((r: any) => r?.matchId && r.usedFactors && r.predictionSnapshot)
+      .map((r: any) => r.matchId)
   );
 
   if (tgHistory.length > 0) {
@@ -248,7 +220,7 @@ async function runCloudCron() {
       );
 
       // Calibración supervisada ESTRICTA: usa exclusivamente la instantánea original pre-partido
-      // (usedFactors + predictionSnapshot) y solo con datos completos y sin doble conteo.
+      // (usedFactors + predictionSnapshot) antes de que el evaluador general procese el partido.
       const snap = tgRecord.predictionSnapshot;
       if (
         !isVoid &&
@@ -281,6 +253,7 @@ async function runCloudCron() {
         );
         userData.weights = updatedWeights;
         calibratedMatchIds.add(tgRecord.matchId);
+        telegramSnapshotMatchIds.add(tgRecord.matchId);
         userDataUpdatedByTg = true;
       }
 
@@ -312,6 +285,40 @@ async function runCloudCron() {
       );
     } else {
       console.log('[Cloud Cron] No hubo cambios en el historial de Telegram pendiente.');
+    }
+  }
+
+  // 4.5 EVALUAR TERMINADOS GENERALES (Sin recalibrar partidos que ya tienen instantánea de Telegram)
+  if (userData) {
+    console.log('[Cloud Cron] Evaluando partidos finalizados y actualizando historial...');
+    const previousRecords = userData.records || [];
+    const currentWeights = userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+
+    const autoEval = evaluateFinishedMatchesAutomatically(
+      enrichedMatches,
+      previousRecords,
+      currentWeights,
+      bankroll,
+      activeProfile,
+      telegramSnapshotMatchIds
+    );
+
+    if (autoEval.newEvaluations.length > 0 || autoEval.newVersionRecord) {
+      console.log(`[Cloud Cron] Se evaluaron ${autoEval.newEvaluations.length} partidos nuevos. Guardando en Upstash...`);
+
+      userData.records = [...autoEval.newEvaluations, ...previousRecords];
+      userData.weights = autoEval.updatedWeights;
+
+      if (autoEval.newVersionRecord) {
+        userData.versions = [autoEval.newVersionRecord, ...(userData.versions || [])];
+      }
+      if (autoEval.newAuditLogs.length > 0) {
+        userData.auditLog = [...autoEval.newAuditLogs, ...(userData.auditLog || [])];
+      }
+
+      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
+    } else {
+      console.log('[Cloud Cron] No hay partidos nuevos terminados para evaluar.');
     }
   }
 

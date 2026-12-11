@@ -879,7 +879,8 @@ export function evaluateFinishedMatchesAutomatically(
   currentEvaluated: EvaluatedMatch[],
   currentWeights: ModelWeights,
   bankroll: BankrollSettings,
-  activeProfile?: SearchProfile
+  activeProfile?: SearchProfile,
+  skipCalibrationMatchIds?: Set<string>
 ): {
   newEvaluations: EvaluatedMatch[];
   updatedWeights: ModelWeights;
@@ -1011,49 +1012,58 @@ export function evaluateFinishedMatchesAutomatically(
     newEvaluations.push(evalRecord);
     existingIds.add(m.id);
 
-    // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets (and corners/cards only when real stats exist):
-    const { updatedWeights: wStep, deltas } = calibrateWeights(
-      runningWeights,
-      m.prediction.factors,
-      {
-        actualOutcome,
-        homeGoals,
-        awayGoals,
-        actualCorners: realCorners,
-        actualCards: realCards,
-        predictedHomeProb: m.prediction.homeProb,
-        predictedDrawProb: m.prediction.drawProb,
-        predictedAwayProb: m.prediction.awayProb,
-        expectedHomeGoals: m.prediction.expectedHomeGoals,
-        expectedAwayGoals: m.prediction.expectedAwayGoals,
-        predictedOver25Prob: m.prediction.over25Prob,
-        predictedBttsProb: m.prediction.bttsProb,
-        expectedCorners: m.prediction.expectedCorners,
-        expectedCards: m.prediction.expectedCards,
-      }
-    );
-    runningWeights = wStep;
-    allDeltas = { ...allDeltas, ...deltas };
+    // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets (only if not already calibrated from pre-match Telegram snapshot):
+    if (!skipCalibrationMatchIds?.has(m.id)) {
+      const { updatedWeights: wStep, deltas } = calibrateWeights(
+        runningWeights,
+        m.prediction.factors,
+        {
+          actualOutcome,
+          homeGoals,
+          awayGoals,
+          actualCorners: realCorners,
+          actualCards: realCards,
+          predictedHomeProb: m.prediction.homeProb,
+          predictedDrawProb: m.prediction.drawProb,
+          predictedAwayProb: m.prediction.awayProb,
+          expectedHomeGoals: m.prediction.expectedHomeGoals,
+          expectedAwayGoals: m.prediction.expectedAwayGoals,
+          predictedOver25Prob: m.prediction.over25Prob,
+          predictedBttsProb: m.prediction.bttsProb,
+          expectedCorners: m.prediction.expectedCorners,
+          expectedCards: m.prediction.expectedCards,
+        }
+      );
+      runningWeights = wStep;
+      allDeltas = { ...allDeltas, ...deltas };
+    }
   }
 
-  // Version record for this batch
-  const newVersionRecord: ModelVersionRecord = {
-    version: runningWeights.version || `v2.6.${runningWeights.calibrationIterations}`,
-    timestamp: new Date().toISOString(),
-    trigger: 'AUTO_EVALUATION',
-    evaluatedMatchesCount: finishedMatches.length,
-    reason: `Auto-calibración tras finalización de ${finishedMatches.length} partidos oficiales de ESPN`,
-    deltas: allDeltas,
-  };
+  const didCalibrateAny =
+    runningWeights.calibrationIterations !== currentWeights.calibrationIterations;
 
-  auditLogs.push({
-    id: `audit_auto_${Date.now()}`,
-    timestamp: new Date().toISOString(),
-    actor: 'SISTEMA_APRENDIZAJE',
-    action: 'AUTO_EVALUACION_PARTIDOS',
-    detail: `Se evaluaron automáticamente ${finishedMatches.length} partidos terminados con modelo ${currentWeights.version}.`,
-    impact: `Pesos ajustados via gradiente. Iteración ${runningWeights.calibrationIterations}.`,
-  });
+  // Version record for this batch (solo si hubo calibración real en este lote)
+  const newVersionRecord: ModelVersionRecord | undefined = didCalibrateAny
+    ? {
+        version: runningWeights.version || `v2.6.${runningWeights.calibrationIterations}`,
+        timestamp: new Date().toISOString(),
+        trigger: 'AUTO_EVALUATION',
+        evaluatedMatchesCount: finishedMatches.length,
+        reason: `Auto-calibración tras finalización de ${finishedMatches.length} partidos oficiales de ESPN`,
+        deltas: allDeltas,
+      }
+    : undefined;
+
+  if (didCalibrateAny) {
+    auditLogs.push({
+      id: `audit_auto_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actor: 'SISTEMA_APRENDIZAJE',
+      action: 'AUTO_EVALUACION_PARTIDOS',
+      detail: `Se evaluaron automáticamente ${finishedMatches.length} partidos terminados con modelo ${currentWeights.version}.`,
+      impact: `Pesos ajustados via gradiente. Iteración ${runningWeights.calibrationIterations}.`,
+    });
+  }
 
   return {
     newEvaluations,

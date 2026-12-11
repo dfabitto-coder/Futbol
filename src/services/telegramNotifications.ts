@@ -403,7 +403,7 @@ export async function sendTelegramHtmlMessage(
 
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
   
-  // 🚨 NUEVO: Lógica de Reintentos (Hasta 3 intentos)
+  // 🚨 Lógica de Reintentos (Hasta 3 intentos)
   const maxRetries = 3;
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -420,7 +420,7 @@ export async function sendTelegramHtmlMessage(
 
       const data = await response.json();
       if (!response.ok || !data.ok) {
-        // Si Telegram responde con error (ej. 400 Bad Request), no reintentamos, porque el mensaje está mal.
+        // Si Telegram responde con error (ej. 400 Bad Request), no reintentamos
         return {
           ok: false,
           error: data?.description || `Error HTTP ${response.status} al enviar a Telegram`,
@@ -431,7 +431,6 @@ export async function sendTelegramHtmlMessage(
     } catch (err: any) {
       console.warn(`[Telegram] Intento ${attempt} de ${maxRetries} falló por red: ${err?.message}`);
       
-      // Si es el último intento, retornamos el error
       if (attempt === maxRetries) {
         return {
           ok: false,
@@ -439,7 +438,7 @@ export async function sendTelegramHtmlMessage(
         };
       }
       
-      // Si no es el último intento, esperamos 2 segundos antes de volver a intentar
+      // Esperamos 2 segundos antes de volver a intentar
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
   }

@@ -19,6 +19,7 @@ import {
 import { EvaluatedMatch, ModelVersionRecord, ModelWeights } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
 import {
+  classifyMarketCategory,
   doesEvaluatedRecordPassGlobalFilters,
   useFilterContext,
 } from '../../context/FilterContext';
@@ -78,33 +79,35 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
     const matchByName = new Map(evaluatedMatches.map((m) => [m.matchName, m]));
 
     return telegramHistory.map((tgRecord) => {
-      // Si ya está anulado o no tiene pick, lo dejamos igual
-      if (tgRecord.status === 'anulado' || !tgRecord.pick) return tgRecord;
+      // Si ya fue resuelto o no tiene pick, conservamos el registro oficial sin reescribir con datos faltantes
+      if (tgRecord.status !== 'pendiente' || !tgRecord.pick) return tgRecord;
 
-      // Buscar el partido en el historial evaluado
       const evalRecord = matchById.get(tgRecord.matchId) || matchByName.get(tgRecord.matchName);
 
       if (evalRecord && evalRecord.matchStats) {
         const homeGoals = evalRecord.matchStats.homeGoals ?? 0;
         const awayGoals = evalRecord.matchStats.awayGoals ?? 0;
-        const actualCorners = evalRecord.matchStats.totalCorners ?? 9;
-        const actualCards = evalRecord.matchStats.totalCards ?? 4;
+        const actualCorners = evalRecord.matchStats.totalCorners;
+        const actualCards = evalRecord.matchStats.totalCards;
+        const cat =
+          tgRecord.marketCategory && tgRecord.marketCategory !== 'OTROS'
+            ? tgRecord.marketCategory
+            : classifyMarketCategory(tgRecord.pick, tgRecord.selectionName);
 
-        // Filtro de integridad (0 tarjetas/córners = anulado)
-        const pickStr = String(tgRecord.pick).toUpperCase();
-        const isMissingData = (pickStr.includes('CARDS') && actualCards === 0) ||
-                              (pickStr.includes('CORNERS') && actualCorners === 0);
+        const isMissingData =
+          (cat === 'TARJETAS' && (actualCards === undefined || actualCards === 0)) ||
+          (cat === 'CORNERS' && (actualCorners === undefined || actualCorners === 0));
 
         if (isMissingData) {
           return {
             ...tgRecord,
+            marketCategory: cat,
             status: 'anulado',
-            actualResult: 'Datos de ESPN incompletos',
+            actualResult: 'Datos de ESPN incompletos (Anulado)',
             profitOrLoss: 0,
           };
         }
 
-        // Evaluación oficial
         const { won, isVoid } = evaluateSingleSelectionOutcome(
           tgRecord.pick,
           tgRecord.selectionName,
@@ -116,18 +119,20 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         );
 
         const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-        const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * 1500) : -1500;
+        const stake = tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 1500;
+        const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
 
         const formattedResult = formatActualResultDetail(
           tgRecord.pick,
           tgRecord.selectionName,
           `${homeGoals}-${awayGoals}`,
-          { ...evalRecord.matchStats, totalCorners: actualCorners, totalCards: actualCards },
+          evalRecord.matchStats,
           tgRecord.matchName
         );
 
         return {
           ...tgRecord,
+          marketCategory: cat,
           status: newStatus,
           actualResult: formattedResult,
           profitOrLoss: newProfit,

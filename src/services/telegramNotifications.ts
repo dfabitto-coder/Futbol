@@ -12,8 +12,11 @@ import {
   ValueEdgeSignal,
 } from '../types/football';
 import {
+  classifyMarketCategory,
   getDynamicTrafficLight,
   getFilteredMatchSignals,
+  getRiskEquivalenceKey,
+  MarketCategory,
 } from '../context/FilterContext';
 
 export interface NotificationScheduleConfig {
@@ -446,102 +449,135 @@ export async function sendTelegramHtmlMessage(
   return { ok: false, error: 'Error desconocido' };
 }
 
+export interface SentTelegramPickRecord {
+  matchId: string;
+  pick: string;
+  matchName: string;
+  selectionName: string;
+  edgePct: number;
+  odds: number;
+  marketCategory: MarketCategory;
+  modelProb: number;
+  impliedProb: number;
+  modelVersion: string;
+  leagueName: string;
+  bookmaker: string;
+  stake: number;
+  date: string;
+  usedFactors?: any;
+}
+
 export async function sendTop2UpcomingToTelegram(params: {
   matches: Match[];
   activeProfile: SearchProfile;
   bankroll?: BankrollSettings;
   config: NotificationScheduleConfig;
   slotLabel?: string;
-  historicalRecords?: any[]; // <-- CORREGIDO: Añadido aquí para recibir el historial
+  historicalRecords?: any[];
+  telegramHistory?: any[];
 }): Promise<{
   ok: boolean;
   sentCount: number;
-  picksSent: Array<{ matchId: string; pick: string; matchName: string; selectionName: string; edgePct: number; odds: number }>;
+  picksSent: SentTelegramPickRecord[];
   error?: string;
 }> {
-  // <-- CORREGIDO: Extraemos historicalRecords
-  const { matches, activeProfile, bankroll, config, slotLabel, historicalRecords = [] } = params;
+  const {
+    matches,
+    activeProfile,
+    bankroll,
+    config,
+    slotLabel,
+    historicalRecords = [],
+    telegramHistory = [],
+  } = params;
   const minEdge = activeProfile.minEdge ?? 3.5;
+  const currentObjective: FilterObjective = activeProfile.filterObjective || 'VALUE';
+  const modelVersion = config.weights?.version || activeProfile.weights?.version || 'v2.6';
 
   // =====================================================================
-  // 🧠 CORREGIDO: LÓGICA DE META-APRENDIZAJE (Añadida aquí)
+  // 🧠 META-APRENDIZAJE UNIFICADO (Prioriza picks resueltos de Telegram + historial)
   // =====================================================================
   const marketPerformance: Record<string, { wins: number; losses: number; pnl: number }> = {};
-  const recentHistory = historicalRecords.slice(0, 50); // Ventana móvil de 50
+  const seenResolvedKeys = new Set<string>();
+  const combinedResolved: any[] = [];
 
-  recentHistory.forEach((rec) => {
-    const cat = rec.marketCategory || 'OTROS';
+  for (const rec of [...telegramHistory, ...historicalRecords]) {
+    if (!rec) continue;
+    const statusLower = String(rec.status || '').toLowerCase();
+    const isWin = statusLower === 'acertado' || statusLower === 'ganado';
+    const isLoss = statusLower === 'fallido' || statusLower === 'perdido';
+    if (!isWin && !isLoss) continue;
+
+    const dedupeKey = `${rec.matchId || rec.matchName || ''}_${rec.pick || rec.selectionName || ''}`;
+    if (seenResolvedKeys.has(dedupeKey)) continue;
+    seenResolvedKeys.add(dedupeKey);
+
+    combinedResolved.push({ ...rec, _isWin: isWin, _isLoss: isLoss });
+    if (combinedResolved.length >= 50) break;
+  }
+
+  for (const rec of combinedResolved) {
+    const rawCat = rec.marketCategory;
+    const cat: MarketCategory =
+      rawCat && rawCat !== 'OTROS' && rawCat !== 'OTRO'
+        ? rawCat
+        : classifyMarketCategory(rec.pick || '', rec.selectionName || '');
+
     if (!marketPerformance[cat]) marketPerformance[cat] = { wins: 0, losses: 0, pnl: 0 };
-    
-    if (rec.status === 'acertado') marketPerformance[cat].wins += 1;
-    if (rec.status === 'fallido') marketPerformance[cat].losses += 1;
-    marketPerformance[cat].pnl += (rec.profitOrLoss || 0);
-  });
+    if (rec._isWin) marketPerformance[cat].wins += 1;
+    if (rec._isLoss) marketPerformance[cat].losses += 1;
+    marketPerformance[cat].pnl += rec.profitOrLoss || 0;
+  }
 
-  const getMarketWeight = (category: string) => {
+  // Ajuste conservador con regularización (evita sobreajuste por rachas cortas)
+  const getMarketWeight = (category: MarketCategory): number => {
     const perf = marketPerformance[category];
     if (!perf) return 1.0;
     const total = perf.wins + perf.losses;
-    if (total < 5) return 1.0; // Muestra muy pequeña
-    const winRate = perf.wins / total;
-    
-    if (perf.pnl > 0 && winRate >= 0.55) return 1.5; // Mercado caliente
-    if (perf.pnl < 0 || winRate < 0.45) return 0.5;  // Mercado frío
+    if (total < 8) return 1.0;
+
+    // Shrinkage bayesiano suave hacia 0.50 con peso previo de 10 muestras
+    const smoothedWinRate = (perf.wins + 5) / (total + 10);
+    if (perf.pnl > 0 && smoothedWinRate >= 0.54) {
+      return Math.min(1.25, 1 + (smoothedWinRate - 0.5) * 1.5);
+    }
+    if (perf.pnl < 0 && smoothedWinRate < 0.46) {
+      return Math.max(0.75, 1 - (0.5 - smoothedWinRate) * 1.5);
+    }
     return 1.0;
   };
 
-  const getCategoryFromSignal = (sig: any) => {
-    const pick = sig.pick || '';
-    if (pick.startsWith('Corners')) return 'CORNERS';
-    if (pick.startsWith('Cards')) return 'TARJETAS';
-    if (['1', 'X', '2', '1X', 'X2', '12'].includes(pick)) return '1X2';
-    return 'OTROS';
-  };
-  // =====================================================================
-  
-  const allCandidates = selectTopUpcomingValuePicks(matches, activeProfile, 10);
-  
-  const greenCandidates = allCandidates.filter(p => {
+  const allCandidates = selectTopUpcomingValuePicks(matches, activeProfile, 50);
+
+  const greenCandidates = allCandidates.filter((p) => {
     const tl = getDynamicTrafficLight(p.signal.edgePct, p.signal.modelProb, minEdge, p.signal.isAnomalousEdge);
-    return tl.status === 'APOSTAR'; 
+    return tl.status === 'APOSTAR';
   });
 
-  // <-- CORREGIDO: Nuevo ordenamiento usando el peso del mercado
   greenCandidates.sort((a, b) => {
-    const catA = getCategoryFromSignal(a.signal);
-    const catB = getCategoryFromSignal(b.signal);
-    
+    const catA = classifyMarketCategory(a.signal.pick, a.signal.selectionName);
+    const catB = classifyMarketCategory(b.signal.pick, b.signal.selectionName);
+
     const weightA = getMarketWeight(catA);
     const weightB = getMarketWeight(catB);
-    
-    const scoreA = a.signal.edgePct * weightA;
-    const scoreB = b.signal.edgePct * weightB;
-    
-    return scoreB - scoreA;
-  });
-  
-  // 🛡️ NUEVO PARCHE: Filtro de Diversificación (Evitar 2 picks del mismo mercado)
-const topPicks: typeof greenCandidates = [];
 
-if (greenCandidates.length > 0) {
-  // 1. Agregamos el mejor pick absoluto (Top 1)
-  topPicks.push(greenCandidates[0]);
-  
-  // 2. Buscamos el segundo mejor pick, pero que sea de una categoría DIFERENTE
-  if (greenCandidates.length > 1) {
-    const firstCategory = getCategoryFromSignal(greenCandidates[0].signal);
-    
-    for (let i = 1; i < greenCandidates.length; i++) {
-      const currentCategory = getCategoryFromSignal(greenCandidates[i].signal);
-      
-      // Si el mercado es distinto al primero, lo tomamos como segundo pick y rompemos el bucle
-      if (currentCategory !== firstCategory) {
-        topPicks.push(greenCandidates[i]);
-        break; 
-      }
-    }
+    const baseA = currentObjective === 'PROBABILITY' ? a.signal.modelProb * 100 : a.signal.edgePct;
+    const baseB = currentObjective === 'PROBABILITY' ? b.signal.modelProb * 100 : b.signal.edgePct;
+
+    return baseB * weightB - baseA * weightA;
+  });
+
+  // Top 2: elegir los 2 mejores picks válidos tras filtros, conservando deduplicación de riesgos equivalentes
+  const topPicks: typeof greenCandidates = [];
+  const seenRiskKeys = new Set<string>();
+
+  for (const candidate of greenCandidates) {
+    const riskKey = `${candidate.match.id}_${getRiskEquivalenceKey(candidate.signal.pick)}`;
+    if (seenRiskKeys.has(riskKey)) continue;
+    seenRiskKeys.add(riskKey);
+    topPicks.push(candidate);
+    if (topPicks.length >= 2) break;
   }
-}
 
   if (topPicks.length === 0) {
     const infoMsg = [
@@ -560,13 +596,13 @@ if (greenCandidates.length > 0) {
     };
   }
 
-  const picksSent: Array<{ matchId: string; pick: string; matchName: string; selectionName: string; edgePct: number; odds: number }> = [];
+  const picksSent: SentTelegramPickRecord[] = [];
 
   for (let i = 0; i < topPicks.length; i++) {
     const item = topPicks[i];
-        // 🛡️ FIX: Pausa de 1.5 segundos para evitar el Rate Limit de Telegram si hay 2 picks
+    // 🛡️ FIX: Pausa de 1.5 segundos para evitar el Rate Limit de Telegram si hay 2 picks
     if (i > 0) {
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      await new Promise((resolve) => setTimeout(resolve, 1500));
     }
     const htmlMessage = formatIndividualPickTelegramMessage({
       match: item.match,
@@ -595,12 +631,21 @@ if (greenCandidates.length > 0) {
     }
 
     picksSent.push({
-      matchId: item.match.id, // <-- NUEVO
-      pick: item.signal.pick, // <-- NUEVO
+      matchId: item.match.id,
+      pick: item.signal.pick,
       matchName: `${item.match.homeTeam.name} vs ${item.match.awayTeam.name}`,
       selectionName: item.signal.selectionName,
       edgePct: item.signal.edgePct,
       odds: item.signal.bestOdds,
+      marketCategory: classifyMarketCategory(item.signal.pick, item.signal.selectionName),
+      modelProb: item.signal.modelProb,
+      impliedProb: item.signal.impliedProb,
+      modelVersion,
+      leagueName: item.match.leagueName,
+      bookmaker: item.signal.bookmaker,
+      stake: item.signal.recommendedStake,
+      date: item.match.date,
+      usedFactors: item.match.prediction?.factors,
     });
   }
 

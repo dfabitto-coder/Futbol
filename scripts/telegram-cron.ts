@@ -12,14 +12,18 @@ import {
   NotificationScheduleConfig,
   sendTop2UpcomingToTelegram,
 } from '../src/services/telegramNotifications';
-import { fetchMatchesDirectlyFromEspn } from '../src/services/espnDirect';
-import { 
-  enrichMatchesWithEngine, 
+import {
+  fetchMatchesDirectlyFromEspn,
+  hydrateMatchesWithLiveOddsApi,
+} from '../src/services/espnDirect';
+import {
+  enrichMatchesWithEngine,
   evaluateFinishedMatchesAutomatically,
-  evaluateSingleSelectionOutcome, // 🚨 NUEVA IMPORTACIÓN
-  formatActualResultDetail // 🚨 NUEVA IMPORTACIÓN
+  evaluateSingleSelectionOutcome,
+  formatActualResultDetail,
 } from '../src/services/api';
-import { DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
+import { classifyMarketCategory } from '../src/context/FilterContext';
+import { calibrateWeights, DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
 import { SearchProfile } from '../src/types/football';
 
@@ -93,12 +97,20 @@ async function runCloudCron() {
     console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData):', err?.message);
   }
 
-  // 3. BUSCAR PARTIDOS Y ENRIQUECERLOS
+  // 3. BUSCAR PARTIDOS, HIDRATAR CUOTAS (ODDS API CON RESPALDO ESPN) Y ENRIQUECER
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
-  const rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
-  
+  let rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
+  if (oddsApiKey) {
+    rawMatches = await hydrateMatchesWithLiveOddsApi(
+      rawMatches,
+      oddsApiKey,
+      false,
+      activeProfile.selectedLeagues
+    );
+  }
+
   const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
-  
+
   const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
 
   // 4. EVALUAR TERMINADOS
@@ -134,7 +146,7 @@ async function runCloudCron() {
     }
   }
 
-  // 🚨 4.5 AUDITORÍA FORENSE DE TELEGRAM EN LA NUBE
+  // 🚨 4.5 AUDITORÍA FORENSE DE TELEGRAM EN LA NUBE (Sin datos inventados + Brier + Calibración no duplicada)
   console.log('[Cloud Cron] Auditando historial de Telegram pendiente...');
   let tgHistory: any[] = [];
   try {
@@ -143,82 +155,167 @@ async function runCloudCron() {
     console.warn('[Cloud Cron] Error leyendo telegram_history:', err?.message);
   }
 
+  let updatedTgHistory = tgHistory;
+  const calibratedMatchIds = new Set<string>(
+    (userData?.records || []).map((r: any) => r.matchId).filter(Boolean)
+  );
+
   if (tgHistory.length > 0) {
     let tgChanged = false;
+    let userDataUpdatedByTg = false;
 
     const matchById = new Map(enrichedMatches.map(m => [m.id, m]));
     const matchByName = new Map(enrichedMatches.map(m => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m]));
     const historyById = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchId, r]));
     const historyByName = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchName, r]));
 
-    const updatedTgHistory = tgHistory.map(tgRecord => {
+    updatedTgHistory = tgHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord;
 
       const freshMatch = matchById.get(tgRecord.matchId) || matchByName.get(tgRecord.matchName);
       const evalRecord = historyById.get(tgRecord.matchId) || historyByName.get(tgRecord.matchName);
 
-      let homeGoals, awayGoals, actualCorners, actualCards;
+      let homeGoals: number;
+      let awayGoals: number;
+      let actualCorners: number | undefined;
+      let actualCards: number | undefined;
 
       if (freshMatch && freshMatch.status === 'finished') {
         homeGoals = freshMatch.homeScore ?? 0;
         awayGoals = freshMatch.awayScore ?? 0;
-        actualCorners = freshMatch.matchStats?.totalCorners ?? 9;
-        actualCards = freshMatch.matchStats?.totalCards ?? 4;
+        actualCorners = freshMatch.matchStats?.totalCorners;
+        actualCards = freshMatch.matchStats?.totalCards;
       } else if (evalRecord && evalRecord.matchStats) {
         homeGoals = evalRecord.matchStats.homeGoals ?? 0;
         awayGoals = evalRecord.matchStats.awayGoals ?? 0;
-        actualCorners = evalRecord.matchStats.totalCorners ?? 9;
-        actualCards = evalRecord.matchStats.totalCards ?? 4;
+        actualCorners = evalRecord.matchStats.totalCorners;
+        actualCards = evalRecord.matchStats.totalCards;
       } else {
-        return tgRecord; 
+        return tgRecord;
       }
 
-      const pickStr = String(tgRecord.pick || '').toUpperCase();
-      const isMissingData = (pickStr.includes('CARDS') && actualCards === 0) ||
-                            (pickStr.includes('CORNERS') && actualCorners === 0);
+      const resolvedCategory =
+        tgRecord.marketCategory && tgRecord.marketCategory !== 'OTROS' && tgRecord.marketCategory !== 'OTRO'
+          ? tgRecord.marketCategory
+          : classifyMarketCategory(tgRecord.pick || '', tgRecord.selectionName || '');
+
+      const isMissingData =
+        (resolvedCategory === 'TARJETAS' && (actualCards === undefined || actualCards === null || actualCards === 0)) ||
+        (resolvedCategory === 'CORNERS' && (actualCorners === undefined || actualCorners === null || actualCorners === 0));
 
       if (isMissingData) {
         tgChanged = true;
-        return { ...tgRecord, status: 'anulado', actualResult: 'Datos ESPN incompletos (Anulado)', profitOrLoss: 0 };
+        return {
+          ...tgRecord,
+          marketCategory: resolvedCategory,
+          status: 'anulado',
+          actualResult: 'Datos ESPN incompletos (Anulado)',
+          profitOrLoss: 0,
+          resolvedAt: new Date().toISOString(),
+        };
       }
 
       const { won, isVoid } = evaluateSingleSelectionOutcome(
-        tgRecord.pick, tgRecord.selectionName, tgRecord.matchName,
-        homeGoals, awayGoals, actualCorners, actualCards
+        tgRecord.pick,
+        tgRecord.selectionName,
+        tgRecord.matchName,
+        homeGoals,
+        awayGoals,
+        actualCorners,
+        actualCards
       );
 
       const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-      const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * 1500) : -1500;
+      const stake = tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 1500;
+      const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
+      const brierScore =
+        !isVoid && typeof tgRecord.modelProb === 'number'
+          ? Number(Math.pow(tgRecord.modelProb - (won ? 1 : 0), 2).toFixed(4))
+          : tgRecord.brierScore;
 
       const formattedResult = formatActualResultDetail(
-        tgRecord.pick, tgRecord.selectionName, `${homeGoals}-${awayGoals}`,
-        { ...(freshMatch?.matchStats || evalRecord?.matchStats || {}), totalCorners: actualCorners, totalCards: actualCards },
+        tgRecord.pick,
+        tgRecord.selectionName,
+        `${homeGoals}-${awayGoals}`,
+        freshMatch?.matchStats || evalRecord?.matchStats,
         tgRecord.matchName
       );
 
-      if (tgRecord.status !== newStatus || tgRecord.actualResult !== formattedResult) {
-        tgChanged = true;
-        return { ...tgRecord, status: newStatus, actualResult: formattedResult, profitOrLoss: newProfit };
+      // Calibración supervisada solo si el partido terminó con datos completos y no fue calibrado aún en userData.records
+      if (
+        !isVoid &&
+        userData &&
+        freshMatch &&
+        freshMatch.status === 'finished' &&
+        !calibratedMatchIds.has(freshMatch.id)
+      ) {
+        const actualOutcome: '1' | 'X' | '2' =
+          homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
+        const { updatedWeights } = calibrateWeights(
+          userData.weights || weights,
+          freshMatch.prediction.factors,
+          {
+            actualOutcome,
+            homeGoals,
+            awayGoals,
+            predictedHomeProb: freshMatch.prediction.homeProb,
+            predictedDrawProb: freshMatch.prediction.drawProb,
+            predictedAwayProb: freshMatch.prediction.awayProb,
+            expectedHomeGoals: freshMatch.prediction.expectedHomeGoals,
+            expectedAwayGoals: freshMatch.prediction.expectedAwayGoals,
+            predictedOver25Prob: freshMatch.prediction.over25Prob,
+            predictedBttsProb: freshMatch.prediction.bttsProb,
+          }
+        );
+        userData.weights = updatedWeights;
+        calibratedMatchIds.add(freshMatch.id);
+        userDataUpdatedByTg = true;
       }
-      return tgRecord;
+
+      tgChanged = true;
+      return {
+        ...tgRecord,
+        marketCategory: resolvedCategory,
+        modelVersion: tgRecord.modelVersion || weights.version || 'v2.6',
+        status: newStatus,
+        actualResult: formattedResult,
+        profitOrLoss: newProfit,
+        ...(brierScore !== undefined ? { brierScore } : {}),
+        resolvedAt: new Date().toISOString(),
+      };
     });
+
+    if (userDataUpdatedByTg && userData) {
+      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
+    }
 
     if (tgChanged) {
       await redis.set(TELEGRAM_HISTORY_KEY, JSON.stringify(updatedTgHistory));
-      console.log('[Cloud Cron] Historial de Telegram actualizado (Ganados/Perdidos/Anulados).');
+      const resolvedTg = updatedTgHistory.filter((r: any) => r.status === 'ganado' || r.status === 'perdido');
+      const wonTg = resolvedTg.filter((r: any) => r.status === 'ganado').length;
+      const brierEntries = resolvedTg.filter((r: any) => typeof r.brierScore === 'number');
+      const avgBrier =
+        brierEntries.length > 0
+          ? (brierEntries.reduce((acc: number, r: any) => acc + r.brierScore, 0) / brierEntries.length).toFixed(4)
+          : 'N/A';
+      console.log(
+        `[Cloud Cron] Historial Telegram actualizado. Acierto: ${wonTg}/${resolvedTg.length} | Brier medio: ${avgBrier}`
+      );
     } else {
       console.log('[Cloud Cron] No hubo cambios en el historial de Telegram pendiente.');
     }
   }
 
   // 5. Enviar a Telegram
+  const activeWeights = userData?.weights || weights;
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
     bankroll,
-    config,
+    config: { ...config, weights: activeWeights },
     slotLabel,
     historicalRecords: userData?.records || [],
+    telegramHistory: updatedTgHistory,
   });
 
   if (!sendResult.ok) {
@@ -231,8 +328,10 @@ async function runCloudCron() {
   // 6. Guardar los NUEVOS picks enviados en la llave de Upstash
   if (sendResult.sentCount > 0 && sendResult.picksSent.length > 0) {
     try {
-      const currentHistory = (await redis.get<any[]>(TELEGRAM_HISTORY_KEY)) || [];
-      
+      const currentHistory = updatedTgHistory.length > 0
+        ? updatedTgHistory
+        : (await redis.get<any[]>(TELEGRAM_HISTORY_KEY)) || [];
+
       const newRecords = sendResult.picksSent.map(pick => ({
         id: `tg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         matchId: pick.matchId,
@@ -241,8 +340,17 @@ async function runCloudCron() {
         selectionName: pick.selectionName,
         odds: pick.odds,
         edgePct: pick.edgePct,
+        marketCategory: pick.marketCategory,
+        modelProb: pick.modelProb,
+        impliedProb: pick.impliedProb,
+        modelVersion: pick.modelVersion,
+        leagueName: pick.leagueName,
+        bookmaker: pick.bookmaker,
+        stake: pick.stake,
+        date: pick.date,
+        usedFactors: pick.usedFactors,
         sentAt: new Date().toISOString(),
-        status: 'pendiente', 
+        status: 'pendiente',
       }));
 
       await redis.set(TELEGRAM_HISTORY_KEY, JSON.stringify([...newRecords, ...currentHistory]));

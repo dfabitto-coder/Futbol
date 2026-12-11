@@ -33,6 +33,71 @@ export function mapPickToSupportedMarket(pick: BetPick | string): SupportedMarke
   return '1X2';
 }
 
+export type MarketCategory = '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
+
+/**
+ * Clasificador único y compartido de categoría de mercado para evaluador, historial y selector de Telegram.
+ */
+export function classifyMarketCategory(
+  pick: BetPick | string,
+  selectionName?: string
+): MarketCategory {
+  const pickLower = (pick || '').trim().toLowerCase();
+  const selLower = (selectionName || '').trim().toLowerCase();
+
+  if (
+    selLower.includes('tarjeta') ||
+    pickLower.startsWith('cards_') ||
+    pickLower.includes('card')
+  ) {
+    return 'TARJETAS';
+  }
+  if (
+    selLower.includes('córner') ||
+    selLower.includes('corner') ||
+    pickLower.startsWith('corners_') ||
+    pickLower.includes('corner')
+  ) {
+    return 'CORNERS';
+  }
+  if (
+    pickLower.startsWith('btts') ||
+    selLower.includes('ambos marcan') ||
+    pickLower.startsWith('over') ||
+    pickLower.startsWith('under') ||
+    selLower.includes('goles') ||
+    pickLower.startsWith('cleansheet_') ||
+    selLower.includes('portería a cero')
+  ) {
+    return 'GOLES';
+  }
+  if (
+    pickLower.startsWith('ah_') ||
+    selLower.includes('hándicap') ||
+    selLower.includes('handicap') ||
+    selLower.includes('-0.5') ||
+    selLower.includes('+0.5') ||
+    selLower.includes('-1.5') ||
+    selLower.includes('+1.5')
+  ) {
+    return 'HANDICAP';
+  }
+  if (
+    ['1', 'x', '2', '1x', 'x2', '12', 'dnb_1', 'dnb_2'].includes(pickLower) ||
+    selLower.includes('empate') ||
+    selLower.includes('dnb') ||
+    selLower.includes('1x') ||
+    selLower.includes('x2') ||
+    selLower.includes('12') ||
+    selLower.includes('(1)') ||
+    selLower.includes('(2)')
+  ) {
+    return '1X2';
+  }
+
+  return 'OTRO';
+}
+
 /**
  * DEDUPLICACIÓN DE RIESGOS EQUIVALENTES (Punto 3):
  * Si en un mismo partido existen mercados que representan exactamente el mismo riesgo matemático:

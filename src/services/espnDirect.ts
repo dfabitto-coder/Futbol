@@ -915,9 +915,10 @@ const clientOddsApiCache: Record<string, { timestamp: number; data: any[] }> = {
 function getUpstashCredentials(): { url?: string; token?: string } {
   try {
     const env = (import.meta as any)?.env;
+    const nodeEnv = typeof process !== 'undefined' ? process.env : undefined;
     return {
-      url: env?.VITE_UPSTASH_REDIS_REST_URL,
-      token: env?.VITE_UPSTASH_REDIS_REST_TOKEN,
+      url: env?.VITE_UPSTASH_REDIS_REST_URL || nodeEnv?.UPSTASH_REDIS_REST_URL || nodeEnv?.VITE_UPSTASH_REDIS_REST_URL,
+      token: env?.VITE_UPSTASH_REDIS_REST_TOKEN || nodeEnv?.UPSTASH_REDIS_REST_TOKEN || nodeEnv?.VITE_UPSTASH_REDIS_REST_TOKEN,
     };
   } catch {
     return {};

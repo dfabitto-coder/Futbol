@@ -38,9 +38,11 @@ import {
   LEAGUES_CONFIG,
 } from './espnDirect';
 import {
+  classifyMarketCategory,
   deduplicateCorrelatedSignals,
   doesSignalPassGlobalFilters,
   getFilteredMatchSignals,
+  MarketCategory,
 } from '../context/FilterContext';
 
 const CLIENT_CACHE_KEY_PREFIX = 'kvantbet_matches_cache_v12_';
@@ -103,14 +105,18 @@ export function formatActualResultDetail(
 
   // 1. TARJETAS: Mostrar ÚNICAMENTE el total de tarjetas en el partido
   if (selLower.includes('tarjeta') || pickLower.startsWith('cards_') || pickLower.includes('card')) {
-    const cardsTotal = matchStats?.totalCards ?? 4;
-    return `${cardsTotal} Tarjetas en el partido`;
+    if (matchStats?.totalCards === undefined || matchStats?.totalCards === null) {
+      return 'Tarjetas no reportadas por ESPN';
+    }
+    return `${matchStats.totalCards} Tarjetas en el partido`;
   }
 
   // 2. CÓRNERS: Mostrar ÚNICAMENTE el total de córners en el partido
   if (selLower.includes('córner') || selLower.includes('corner') || pickLower.startsWith('corners_') || pickLower.includes('corner')) {
-    const cornersTotal = matchStats?.totalCorners ?? 9;
-    return `${cornersTotal} Córners en el partido`;
+    if (matchStats?.totalCorners === undefined || matchStats?.totalCorners === null) {
+      return 'Córners no reportados por ESPN';
+    }
+    return `${matchStats.totalCorners} Córners en el partido`;
   }
 
   // 3. AMBOS MARCAN (BTTS): Mostrar el resultado de Ambos Marcan + Marcador
@@ -144,12 +150,12 @@ export function evaluateSingleSelectionOutcome(
   matchName: string,
   homeGoals: number,
   awayGoals: number,
-  actualCorners: number,
-  actualCards: number
+  actualCorners: number | undefined,
+  actualCards: number | undefined
 ): {
   won: boolean;
   isVoid: boolean;
-  marketCategory: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
+  marketCategory: MarketCategory;
 } {
   const totalGoals = homeGoals + awayGoals;
   const actualOutcome: '1' | 'X' | '2' =
@@ -160,35 +166,35 @@ export function evaluateSingleSelectionOutcome(
 
   let won = false;
   let isVoid = false;
-  let marketCategory: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO' = '1X2';
+  let marketCategory: MarketCategory = classifyMarketCategory(pick, selectionName);
 
-  if (selLower.includes('tarjeta') || pickLower.startsWith('cards_') || pickLower.includes('card')) {
-    marketCategory = 'TARJETAS';
-    const numMatch = (selectionName || pick).match(/(\d+(?:\.\d+)?)/);
-    const threshold = numMatch ? Number(numMatch[1]) : 3.5;
-    const isUnder =
-      pickLower.includes('under') ||
-      selLower.includes('menos') ||
-      selLower.includes('under') ||
-      selLower.includes(`-${threshold}`);
-    won = isUnder ? actualCards < threshold : actualCards > threshold;
-  } else if (
-    selLower.includes('córner') ||
-    selLower.includes('corner') ||
-    pickLower.startsWith('corners_') ||
-    pickLower.includes('corner')
-  ) {
-    marketCategory = 'CORNERS';
-    const numMatch = (selectionName || pick).match(/(\d+(?:\.\d+)?)/);
-    const threshold = numMatch ? Number(numMatch[1]) : 9.5;
-    const isUnder =
-      pickLower.includes('under') ||
-      selLower.includes('menos') ||
-      selLower.includes('under') ||
-      selLower.includes(`-${threshold}`);
-    won = isUnder ? actualCorners < threshold : actualCorners > threshold;
+  if (marketCategory === 'TARJETAS') {
+    if (actualCards === undefined || actualCards === null || actualCards <= 0) {
+      isVoid = true;
+    } else {
+      const numMatch = (selectionName || pick).match(/(\d+(?:\.\d+)?)/);
+      const threshold = numMatch ? Number(numMatch[1]) : 3.5;
+      const isUnder =
+        pickLower.includes('under') ||
+        selLower.includes('menos') ||
+        selLower.includes('under') ||
+        selLower.includes(`-${threshold}`);
+      won = isUnder ? actualCards < threshold : actualCards > threshold;
+    }
+  } else if (marketCategory === 'CORNERS') {
+    if (actualCorners === undefined || actualCorners === null || actualCorners <= 0) {
+      isVoid = true;
+    } else {
+      const numMatch = (selectionName || pick).match(/(\d+(?:\.\d+)?)/);
+      const threshold = numMatch ? Number(numMatch[1]) : 9.5;
+      const isUnder =
+        pickLower.includes('under') ||
+        selLower.includes('menos') ||
+        selLower.includes('under') ||
+        selLower.includes(`-${threshold}`);
+      won = isUnder ? actualCorners < threshold : actualCorners > threshold;
+    }
   } else if (pickLower.startsWith('btts') || selLower.includes('ambos marcan')) {
-    marketCategory = 'GOLES';
     if (pick === 'BTTS_Over2.5' || (selLower.includes('ambos') && selLower.includes('2.5'))) {
       won = homeGoals > 0 && awayGoals > 0 && totalGoals >= 3;
     } else if (pick === 'BTTS_No' || selLower.includes('no')) {
@@ -201,7 +207,6 @@ export function evaluateSingleSelectionOutcome(
     pickLower.startsWith('under') ||
     selLower.includes('goles')
   ) {
-    marketCategory = 'GOLES';
     const numMatch = (selectionName || pick).match(/(\d+(?:\.\d+)?)/);
     const threshold = numMatch ? Number(numMatch[1]) : 2.5;
     const isUnder =
@@ -211,45 +216,32 @@ export function evaluateSingleSelectionOutcome(
       selLower.includes(`-${threshold}`);
     won = isUnder ? totalGoals < threshold : totalGoals > threshold;
   } else if (pick === 'DNB_1' || (selLower.includes('dnb') && selLower.includes('local'))) {
-    marketCategory = '1X2';
     if (actualOutcome === 'X') isVoid = true;
     else won = actualOutcome === '1';
   } else if (pick === 'DNB_2' || (selLower.includes('dnb') && selLower.includes('visit'))) {
-    marketCategory = '1X2';
     if (actualOutcome === 'X') isVoid = true;
     else won = actualOutcome === '2';
   } else if (pick === 'AH_-0.5_Home' || selLower.includes('-0.5')) {
-    marketCategory = 'HANDICAP';
     won = actualOutcome === '1';
   } else if (pick === 'AH_+0.5_Away' || selLower.includes('+0.5')) {
-    marketCategory = 'HANDICAP';
     won = actualOutcome === 'X' || actualOutcome === '2';
   } else if (pick === 'AH_-1.5_Home' || selLower.includes('-1.5')) {
-    marketCategory = 'HANDICAP';
     won = homeGoals - awayGoals >= 2;
   } else if (pick === 'AH_+1.5_Away' || selLower.includes('+1.5')) {
-    marketCategory = 'HANDICAP';
     won = awayGoals - homeGoals >= -1;
   } else if (pick === 'CleanSheet_Home') {
-    marketCategory = 'GOLES';
     won = awayGoals === 0;
   } else if (pick === 'CleanSheet_Away') {
-    marketCategory = 'GOLES';
     won = homeGoals === 0;
   } else if (pick === '1X' || selLower.includes('1x') || selLower.includes('local o empate')) {
-    marketCategory = '1X2';
     won = actualOutcome === '1' || actualOutcome === 'X';
   } else if (pick === 'X2' || selLower.includes('x2') || selLower.includes('empate o visita')) {
-    marketCategory = '1X2';
     won = actualOutcome === 'X' || actualOutcome === '2';
   } else if (pick === '12' || selLower.includes('12')) {
-    marketCategory = '1X2';
     won = actualOutcome === '1' || actualOutcome === '2';
   } else if (pick === 'X' || selLower.includes('empate')) {
-    marketCategory = '1X2';
     won = actualOutcome === 'X';
   } else if (pick === '2' || selLower.includes('(2)')) {
-    marketCategory = '1X2';
     won = actualOutcome === '2';
   } else {
     marketCategory = '1X2';
@@ -482,14 +474,16 @@ export function reconcileEvaluatedMatch(
   }
 
   const actualCorners =
-    freshMatch?.matchStats?.totalCorners ?? rec.matchStats?.totalCorners ?? parsedDetailCorners ?? 9;
+    freshMatch?.matchStats?.totalCorners ?? rec.matchStats?.totalCorners ?? parsedDetailCorners;
   const actualCards =
-    freshMatch?.matchStats?.totalCards ?? rec.matchStats?.totalCards ?? parsedDetailCards ?? 4;
+    freshMatch?.matchStats?.totalCards ?? rec.matchStats?.totalCards ?? parsedDetailCards;
 
-  // 🚨 FILTRO DE INTEGRIDAD: Si el pick es de Tarjetas/Córners y el resultado es 0, ESPN falló. Anulamos.
-  const isMissingData = 
-    (effectivePick.toLowerCase().includes('cards') && actualCards === 0) || 
-    (effectivePick.toLowerCase().includes('corners') && actualCorners === 0);
+  const resolvedCat = classifyMarketCategory(effectivePick, effectiveSelectionName);
+
+  // 🚨 FILTRO DE INTEGRIDAD: Si el pick es de Tarjetas/Córners y ESPN no reportó el dato (o es 0), anulamos sin inventar.
+  const isMissingData =
+    (resolvedCat === 'TARJETAS' && (actualCards === undefined || actualCards === 0)) ||
+    (resolvedCat === 'CORNERS' && (actualCorners === undefined || actualCorners === 0));
 
   const matchStats = {
     ...(rec.matchStats || {}),
@@ -497,13 +491,13 @@ export function reconcileEvaluatedMatch(
     homeGoals,
     awayGoals,
     totalGoals,
-    totalCorners: actualCorners,
-    totalCards: actualCards,
+    ...(actualCorners !== undefined ? { totalCorners: actualCorners } : {}),
+    ...(actualCards !== undefined ? { totalCards: actualCards } : {}),
   };
 
   let won = false;
-  let isVoid = isMissingData; // Si falta data, se anula automáticamente
-  let marketCategory: any = 'OTRO';
+  let isVoid = isMissingData;
+  let marketCategory: MarketCategory = resolvedCat;
 
   if (!isVoid) {
     const evalResult = evaluateSingleSelectionOutcome(
@@ -539,7 +533,16 @@ export function reconcileEvaluatedMatch(
     : formatActualResultDetail(effectivePick, effectiveSelectionName, scoreStr, matchStats, rec.matchName);
 
   const allMarketEvaluations = evaluateAllMarketsForMatch(
-    rec, freshMatch, stake, isCOP, homeGoals, awayGoals, actualCorners, actualCards, scoreStr, matchStats
+    rec,
+    freshMatch,
+    stake,
+    isCOP,
+    homeGoals,
+    awayGoals,
+    actualCorners ?? -1,
+    actualCards ?? -1,
+    scoreStr,
+    matchStats
   );
 
   return {
@@ -940,56 +943,21 @@ export function evaluateFinishedMatchesAutomatically(
     }
 
     const pick = sig.pick;
-    let won = false;
-    let isVoid = false;
+    const realCorners = m.matchStats?.totalCorners;
+    const realCards = m.matchStats?.totalCards;
 
-    const actualCorners = m.matchStats?.totalCorners ?? Math.round(m.prediction.expectedCorners ?? 9);
-    const actualCards = m.matchStats?.totalCards ?? Math.round(m.prediction.expectedCards ?? 4);
-
-    if (pick === '1') won = actualOutcome === '1';
-    else if (pick === 'X') won = actualOutcome === 'X';
-    else if (pick === '2') won = actualOutcome === '2';
-    else if (pick === '1X') won = actualOutcome === '1' || actualOutcome === 'X';
-    else if (pick === 'X2') won = actualOutcome === 'X' || actualOutcome === '2';
-    else if (pick === '12') won = actualOutcome === '1' || actualOutcome === '2';
-    else if (pick === 'Over1.5') won = homeGoals + awayGoals >= 2;
-    else if (pick === 'Under1.5') won = homeGoals + awayGoals <= 1;
-    else if (pick === 'Over2.5') won = homeGoals + awayGoals >= 3;
-    else if (pick === 'Under2.5') won = homeGoals + awayGoals <= 2;
-    else if (pick === 'Over3.5') won = homeGoals + awayGoals >= 4;
-    else if (pick === 'Under3.5') won = homeGoals + awayGoals <= 3;
-    else if (pick === 'BTTS_Yes') won = homeGoals > 0 && awayGoals > 0;
-    else if (pick === 'BTTS_No') won = homeGoals === 0 || awayGoals === 0;
-    else if (pick === 'DNB_1') {
-      if (actualOutcome === 'X') isVoid = true;
-      else won = actualOutcome === '1';
-    } else if (pick === 'DNB_2') {
-      if (actualOutcome === 'X') isVoid = true;
-      else won = actualOutcome === '2';
-    } else if (pick === 'AH_-0.5_Home') won = actualOutcome === '1';
-    else if (pick === 'AH_+0.5_Away') won = actualOutcome === 'X' || actualOutcome === '2';
-    else if (pick === 'AH_-1.5_Home') won = homeGoals - awayGoals >= 2;
-    else if (pick === 'AH_+1.5_Away') won = awayGoals - homeGoals >= -1;
-    else if (pick === 'CleanSheet_Home') won = awayGoals === 0;
-    else if (pick === 'CleanSheet_Away') won = homeGoals === 0;
-    else if (pick === 'BTTS_Over2.5') won = homeGoals > 0 && awayGoals > 0 && homeGoals + awayGoals >= 3;
-    else if (pick === 'Corners_Over8.5') won = actualCorners >= 9;
-    else if (pick === 'Corners_Under8.5') won = actualCorners <= 8;
-    else if (pick === 'Corners_Over9.5') won = actualCorners >= 10;
-    else if (pick === 'Corners_Under9.5') won = actualCorners <= 9;
-    else if (pick === 'Corners_Over10.5') won = actualCorners >= 11;
-    else if (pick === 'Corners_Under10.5') won = actualCorners <= 10;
-    else if (pick === 'Cards_Over3.5') won = actualCards >= 4;
-    else if (pick === 'Cards_Under3.5') won = actualCards <= 3;
-    else if (pick === 'Cards_Over4.5') won = actualCards >= 5;
-    else if (pick === 'Cards_Under4.5') won = actualCards <= 4;
-
-    let marketCategory: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO' = '1X2';
-    if (['1', 'X', '2', '1X', 'X2', '12', 'DNB_1', 'DNB_2'].includes(pick)) marketCategory = '1X2';
-    else if (['Over1.5', 'Under1.5', 'Over2.5', 'Under2.5', 'Over3.5', 'Under3.5', 'BTTS_Yes', 'BTTS_No', 'CleanSheet_Home', 'CleanSheet_Away', 'BTTS_Over2.5'].includes(pick)) marketCategory = 'GOLES';
-    else if (pick.startsWith('Corners_')) marketCategory = 'CORNERS';
-    else if (pick.startsWith('Cards_')) marketCategory = 'TARJETAS';
-    else if (pick.includes('AH_')) marketCategory = 'HANDICAP';
+    const evalOutcome = evaluateSingleSelectionOutcome(
+      pick,
+      sig.selectionName,
+      `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+      homeGoals,
+      awayGoals,
+      realCorners,
+      realCards
+    );
+    const won = evalOutcome.won;
+    const isVoid = evalOutcome.isVoid;
+    const marketCategory = evalOutcome.marketCategory;
 
     const stake = sig?.recommendedStake || (bankroll.totalBankroll * 0.01);
     const odds = sig?.bestOdds || 1.95;
@@ -1004,8 +972,8 @@ export function evaluateFinishedMatchesAutomatically(
       homeGoals,
       awayGoals,
       totalGoals: homeGoals + awayGoals,
-      totalCorners: actualCorners,
-      totalCards: actualCards,
+      ...(realCorners !== undefined ? { totalCorners: realCorners } : {}),
+      ...(realCards !== undefined ? { totalCards: realCards } : {}),
       ...(m.matchStats || {}),
     };
 

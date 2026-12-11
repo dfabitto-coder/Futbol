@@ -5,9 +5,11 @@
 
 import {
   BankrollSettings,
+  BetPick,
   FilterObjective,
   Match,
   ModelWeights,
+  QuantitativeFactors,
   SearchProfile,
   ValueEdgeSignal,
 } from '../types/football';
@@ -18,6 +20,7 @@ import {
   getRiskEquivalenceKey,
   MarketCategory,
 } from '../context/FilterContext';
+import { DEFAULT_MODEL_WEIGHTS, runModelInference } from '../engine/quantitativeModel';
 
 export interface NotificationScheduleConfig {
   enabled: boolean;
@@ -449,6 +452,18 @@ export async function sendTelegramHtmlMessage(
   return { ok: false, error: 'Error desconocido' };
 }
 
+export interface PredictionSnapshot {
+  homeProb: number;
+  drawProb: number;
+  awayProb: number;
+  expectedHomeGoals: number;
+  expectedAwayGoals: number;
+  over25Prob: number;
+  bttsProb: number;
+  expectedCorners?: number;
+  expectedCards?: number;
+}
+
 export interface SentTelegramPickRecord {
   matchId: string;
   pick: string;
@@ -458,13 +473,188 @@ export interface SentTelegramPickRecord {
   odds: number;
   marketCategory: MarketCategory;
   modelProb: number;
+  baselineProb?: number;
   impliedProb: number;
   modelVersion: string;
   leagueName: string;
   bookmaker: string;
   stake: number;
   date: string;
-  usedFactors?: any;
+  usedFactors?: QuantitativeFactors;
+  weightsSnapshot?: ModelWeights;
+  predictionSnapshot?: PredictionSnapshot;
+}
+
+function extractPickProbFromInference(
+  inference: ReturnType<typeof runModelInference>,
+  pick: BetPick | string
+): number | undefined {
+  const dc = inference.dixonColes;
+  switch (pick) {
+    case '1': return dc.homeProb;
+    case 'X': return dc.drawProb;
+    case '2': return dc.awayProb;
+    case '1X': return dc.dc1XProb;
+    case 'X2': return dc.dcX2Prob;
+    case '12': return dc.dc12Prob;
+    case 'Over1.5': return dc.over15Prob;
+    case 'Under1.5': return dc.under15Prob;
+    case 'Over2.5': return dc.over25Prob;
+    case 'Under2.5': return dc.under25Prob;
+    case 'Over3.5': return dc.over35Prob;
+    case 'Under3.5': return dc.under35Prob;
+    case 'BTTS_Yes': return dc.bttsYesProb;
+    case 'BTTS_No': return dc.bttsNoProb;
+    case 'DNB_1': return dc.dnbHomeProb;
+    case 'DNB_2': return dc.dnbAwayProb;
+    case 'AH_-0.5_Home': return dc.homeProb;
+    case 'AH_+0.5_Away': return dc.dcX2Prob;
+    case 'AH_-1.5_Home': return dc.ahMinus15HomeProb;
+    case 'AH_+1.5_Away': return dc.ahPlus15AwayProb;
+    case 'CleanSheet_Home': return dc.cleanSheetHomeProb;
+    case 'CleanSheet_Away': return dc.cleanSheetAwayProb;
+    case 'BTTS_Over2.5': return dc.bttsAndOver25Prob;
+    case 'Corners_Over8.5': return inference.over85CornersProb;
+    case 'Corners_Under8.5': return inference.under85CornersProb;
+    case 'Corners_Over9.5': return inference.over95CornersProb;
+    case 'Corners_Under9.5': return inference.under95CornersProb;
+    case 'Corners_Over10.5': return inference.over105CornersProb;
+    case 'Corners_Under10.5': return inference.under105CornersProb;
+    case 'Cards_Over3.5': return inference.over35CardsProb;
+    case 'Cards_Under3.5': return inference.under35CardsProb;
+    case 'Cards_Over4.5': return inference.over45CardsProb;
+    case 'Cards_Under4.5': return inference.under45CardsProb;
+    default: return undefined;
+  }
+}
+
+export interface BenchmarkBucketStats {
+  count: number;
+  wins: number;
+  losses: number;
+  hitRatePct: number;
+  totalStaked: number;
+  totalPnl: number;
+  roiPct: number;
+  brierCount: number;
+  avgBrierScore: number | null;
+  avgBaselineBrierScore: number | null;
+  brierDeltaVsBaseline: number | null; // positivo = el modelo calibrado supera al modelo base sin ajuste
+}
+
+export interface TelegramBenchmarkMetrics {
+  updatedAt: string;
+  overall: BenchmarkBucketStats & { voids: number; pending: number };
+  byVersion: Record<string, BenchmarkBucketStats>;
+  byMarket: Record<string, BenchmarkBucketStats>;
+}
+
+function createEmptyBucket(): BenchmarkBucketStats {
+  return {
+    count: 0,
+    wins: 0,
+    losses: 0,
+    hitRatePct: 0,
+    totalStaked: 0,
+    totalPnl: 0,
+    roiPct: 0,
+    brierCount: 0,
+    avgBrierScore: null,
+    avgBaselineBrierScore: null,
+    brierDeltaVsBaseline: null,
+  };
+}
+
+export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): TelegramBenchmarkMetrics {
+  const overallAcc = { ...createEmptyBucket(), voids: 0, pending: 0, _brierSum: 0, _baseBrierSum: 0, _baseBrierCount: 0 };
+  const versionAcc: Record<string, BenchmarkBucketStats & { _brierSum: number; _baseBrierSum: number; _baseBrierCount: number }> = {};
+  const marketAcc: Record<string, BenchmarkBucketStats & { _brierSum: number; _baseBrierSum: number; _baseBrierCount: number }> = {};
+
+  const finalize = <T extends BenchmarkBucketStats & { _brierSum: number; _baseBrierSum: number; _baseBrierCount: number }>(b: T) => {
+    const hitRatePct = b.count > 0 ? Number(((b.wins / b.count) * 100).toFixed(2)) : 0;
+    const roiPct = b.totalStaked > 0 ? Number(((b.totalPnl / b.totalStaked) * 100).toFixed(2)) : 0;
+    const avgBrierScore = b.brierCount > 0 ? Number((b._brierSum / b.brierCount).toFixed(4)) : null;
+    const avgBaselineBrierScore = b._baseBrierCount > 0 ? Number((b._baseBrierSum / b._baseBrierCount).toFixed(4)) : null;
+    const brierDeltaVsBaseline =
+      avgBrierScore !== null && avgBaselineBrierScore !== null
+        ? Number((avgBaselineBrierScore - avgBrierScore).toFixed(4))
+        : null;
+
+    const { _brierSum, _baseBrierSum, _baseBrierCount, ...clean } = b;
+    return {
+      ...clean,
+      hitRatePct,
+      roiPct,
+      avgBrierScore,
+      avgBaselineBrierScore,
+      brierDeltaVsBaseline,
+    };
+  };
+
+  for (const rec of telegramHistory || []) {
+    if (!rec) continue;
+    if (rec.status === 'pendiente') {
+      overallAcc.pending += 1;
+      continue;
+    }
+    if (rec.status === 'anulado') {
+      overallAcc.voids += 1;
+      continue;
+    }
+    const isWin = rec.status === 'ganado' || rec.status === 'acertado';
+    const isLoss = rec.status === 'perdido' || rec.status === 'fallido';
+    if (!isWin && !isLoss) continue;
+
+    const stake = rec.stake && rec.stake > 0 ? rec.stake : 1500;
+    const pnl = typeof rec.profitOrLoss === 'number' ? rec.profitOrLoss : isWin ? Math.round(((rec.odds || 1.95) - 1) * stake) : -stake;
+    const brier = typeof rec.brierScore === 'number' ? rec.brierScore : undefined;
+    const baseBrier = typeof rec.baselineBrierScore === 'number' ? rec.baselineBrierScore : undefined;
+
+    const versionKey = String(rec.modelVersion || 'sin_version');
+    const marketKey =
+      rec.marketCategory && rec.marketCategory !== 'OTROS' && rec.marketCategory !== 'OTRO'
+        ? String(rec.marketCategory)
+        : classifyMarketCategory(rec.pick || '', rec.selectionName || '');
+
+    if (!versionAcc[versionKey]) {
+      versionAcc[versionKey] = { ...createEmptyBucket(), _brierSum: 0, _baseBrierSum: 0, _baseBrierCount: 0 };
+    }
+    if (!marketAcc[marketKey]) {
+      marketAcc[marketKey] = { ...createEmptyBucket(), _brierSum: 0, _baseBrierSum: 0, _baseBrierCount: 0 };
+    }
+
+    for (const bucket of [overallAcc, versionAcc[versionKey], marketAcc[marketKey]]) {
+      bucket.count += 1;
+      if (isWin) bucket.wins += 1;
+      if (isLoss) bucket.losses += 1;
+      bucket.totalStaked += stake;
+      bucket.totalPnl += pnl;
+      if (brier !== undefined) {
+        bucket.brierCount += 1;
+        bucket._brierSum += brier;
+      }
+      if (baseBrier !== undefined) {
+        bucket._baseBrierCount += 1;
+        bucket._baseBrierSum += baseBrier;
+      }
+    }
+  }
+
+  const byVersion: Record<string, BenchmarkBucketStats> = {};
+  for (const [k, v] of Object.entries(versionAcc)) {
+    byVersion[k] = finalize(v);
+  }
+  const byMarket: Record<string, BenchmarkBucketStats> = {};
+  for (const [k, v] of Object.entries(marketAcc)) {
+    byMarket[k] = finalize(v);
+  }
+
+  return {
+    updatedAt: new Date().toISOString(),
+    overall: finalize(overallAcc),
+    byVersion,
+    byMarket,
+  };
 }
 
 export async function sendTop2UpcomingToTelegram(params: {
@@ -492,7 +682,8 @@ export async function sendTop2UpcomingToTelegram(params: {
   } = params;
   const minEdge = activeProfile.minEdge ?? 3.5;
   const currentObjective: FilterObjective = activeProfile.filterObjective || 'VALUE';
-  const modelVersion = config.weights?.version || activeProfile.weights?.version || 'v2.6';
+  const activeWeightsSnapshot = config.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+  const modelVersion = activeWeightsSnapshot.version || 'v2.6';
 
   // =====================================================================
   // 🧠 META-APRENDIZAJE UNIFICADO (Prioriza picks resueltos de Telegram + historial)
@@ -513,7 +704,7 @@ export async function sendTop2UpcomingToTelegram(params: {
     seenResolvedKeys.add(dedupeKey);
 
     combinedResolved.push({ ...rec, _isWin: isWin, _isLoss: isLoss });
-    if (combinedResolved.length >= 50) break;
+    if (combinedResolved.length >= 60) break;
   }
 
   for (const rec of combinedResolved) {
@@ -529,20 +720,21 @@ export async function sendTop2UpcomingToTelegram(params: {
     marketPerformance[cat].pnl += rec.profitOrLoss || 0;
   }
 
-  // Ajuste conservador con regularización (evita sobreajuste por rachas cortas)
+  // Ajuste muy conservador: exige >= 15 muestras resueltas y limita el efecto a [0.85, 1.15]
+  // para que ninguna racha corta distorsione el ranking antes de tener evidencia estadística.
   const getMarketWeight = (category: MarketCategory): number => {
     const perf = marketPerformance[category];
     if (!perf) return 1.0;
     const total = perf.wins + perf.losses;
-    if (total < 8) return 1.0;
+    if (total < 15) return 1.0;
 
-    // Shrinkage bayesiano suave hacia 0.50 con peso previo de 10 muestras
-    const smoothedWinRate = (perf.wins + 5) / (total + 10);
+    // Shrinkage bayesiano con peso previo de 20 muestras hacia 0.50
+    const smoothedWinRate = (perf.wins + 10) / (total + 20);
     if (perf.pnl > 0 && smoothedWinRate >= 0.54) {
-      return Math.min(1.25, 1 + (smoothedWinRate - 0.5) * 1.5);
+      return Math.min(1.15, 1 + (smoothedWinRate - 0.5) * 1.0);
     }
-    if (perf.pnl < 0 && smoothedWinRate < 0.46) {
-      return Math.max(0.75, 1 - (0.5 - smoothedWinRate) * 1.5);
+    if (perf.pnl < 0 && smoothedWinRate <= 0.46) {
+      return Math.max(0.85, 1 - (0.5 - smoothedWinRate) * 1.0);
     }
     return 1.0;
   };
@@ -630,6 +822,15 @@ export async function sendTop2UpcomingToTelegram(params: {
       };
     }
 
+    const baselineInference = runModelInference(
+      item.match.homeTeam,
+      item.match.awayTeam,
+      DEFAULT_MODEL_WEIGHTS,
+      { name: item.match.refereeName, cardsAvg: item.match.refereeCardsAvg }
+    );
+    const baselineProb = extractPickProbFromInference(baselineInference, item.signal.pick);
+    const pred = item.match.prediction;
+
     picksSent.push({
       matchId: item.match.id,
       pick: item.signal.pick,
@@ -639,13 +840,28 @@ export async function sendTop2UpcomingToTelegram(params: {
       odds: item.signal.bestOdds,
       marketCategory: classifyMarketCategory(item.signal.pick, item.signal.selectionName),
       modelProb: item.signal.modelProb,
+      ...(baselineProb !== undefined ? { baselineProb: Number(baselineProb.toFixed(4)) } : {}),
       impliedProb: item.signal.impliedProb,
       modelVersion,
       leagueName: item.match.leagueName,
       bookmaker: item.signal.bookmaker,
       stake: item.signal.recommendedStake,
       date: item.match.date,
-      usedFactors: item.match.prediction?.factors,
+      usedFactors: pred?.factors,
+      weightsSnapshot: { ...activeWeightsSnapshot },
+      predictionSnapshot: pred
+        ? {
+            homeProb: pred.homeProb,
+            drawProb: pred.drawProb,
+            awayProb: pred.awayProb,
+            expectedHomeGoals: pred.expectedHomeGoals,
+            expectedAwayGoals: pred.expectedAwayGoals,
+            over25Prob: pred.over25Prob,
+            bttsProb: pred.bttsProb ?? 0.5,
+            ...(pred.expectedCorners !== undefined ? { expectedCorners: pred.expectedCorners } : {}),
+            ...(pred.expectedCards !== undefined ? { expectedCards: pred.expectedCards } : {}),
+          }
+        : undefined,
     });
   }
 

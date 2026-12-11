@@ -5,6 +5,7 @@
 
 import { Redis } from '@upstash/redis';
 import {
+  computeTelegramBenchmarkMetrics,
   DEFAULT_TELEGRAM_BOT_TOKEN,
   DEFAULT_TELEGRAM_CHAT_ID,
   evaluateSmartQuotaSchedule,
@@ -36,6 +37,7 @@ const MY_EMAIL = process.env.MY_EMAIL || 'default';
 const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
 const USER_DATA_KEY = `${MY_EMAIL}:user_data`;
 const TELEGRAM_HISTORY_KEY = `${MY_EMAIL}:telegram_history`;
+const TELEGRAM_METRICS_KEY = `${MY_EMAIL}:telegram_metrics`;
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -232,6 +234,10 @@ async function runCloudCron() {
         !isVoid && typeof tgRecord.modelProb === 'number'
           ? Number(Math.pow(tgRecord.modelProb - (won ? 1 : 0), 2).toFixed(4))
           : tgRecord.brierScore;
+      const baselineBrierScore =
+        !isVoid && typeof tgRecord.baselineProb === 'number'
+          ? Number(Math.pow(tgRecord.baselineProb - (won ? 1 : 0), 2).toFixed(4))
+          : tgRecord.baselineBrierScore;
 
       const formattedResult = formatActualResultDetail(
         tgRecord.pick,
@@ -241,34 +247,40 @@ async function runCloudCron() {
         tgRecord.matchName
       );
 
-      // Calibración supervisada solo si el partido terminó con datos completos y no fue calibrado aún en userData.records
+      // Calibración supervisada ESTRICTA: usa exclusivamente la instantánea original pre-partido
+      // (usedFactors + predictionSnapshot) y solo con datos completos y sin doble conteo.
+      const snap = tgRecord.predictionSnapshot;
       if (
         !isVoid &&
         userData &&
-        freshMatch &&
-        freshMatch.status === 'finished' &&
-        !calibratedMatchIds.has(freshMatch.id)
+        tgRecord.usedFactors &&
+        snap &&
+        !calibratedMatchIds.has(tgRecord.matchId)
       ) {
         const actualOutcome: '1' | 'X' | '2' =
           homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
         const { updatedWeights } = calibrateWeights(
           userData.weights || weights,
-          freshMatch.prediction.factors,
+          tgRecord.usedFactors,
           {
             actualOutcome,
             homeGoals,
             awayGoals,
-            predictedHomeProb: freshMatch.prediction.homeProb,
-            predictedDrawProb: freshMatch.prediction.drawProb,
-            predictedAwayProb: freshMatch.prediction.awayProb,
-            expectedHomeGoals: freshMatch.prediction.expectedHomeGoals,
-            expectedAwayGoals: freshMatch.prediction.expectedAwayGoals,
-            predictedOver25Prob: freshMatch.prediction.over25Prob,
-            predictedBttsProb: freshMatch.prediction.bttsProb,
+            actualCorners,
+            actualCards,
+            predictedHomeProb: snap.homeProb,
+            predictedDrawProb: snap.drawProb,
+            predictedAwayProb: snap.awayProb,
+            expectedHomeGoals: snap.expectedHomeGoals,
+            expectedAwayGoals: snap.expectedAwayGoals,
+            predictedOver25Prob: snap.over25Prob,
+            predictedBttsProb: snap.bttsProb,
+            expectedCorners: snap.expectedCorners,
+            expectedCards: snap.expectedCards,
           }
         );
         userData.weights = updatedWeights;
-        calibratedMatchIds.add(freshMatch.id);
+        calibratedMatchIds.add(tgRecord.matchId);
         userDataUpdatedByTg = true;
       }
 
@@ -281,6 +293,7 @@ async function runCloudCron() {
         actualResult: formattedResult,
         profitOrLoss: newProfit,
         ...(brierScore !== undefined ? { brierScore } : {}),
+        ...(baselineBrierScore !== undefined ? { baselineBrierScore } : {}),
         resolvedAt: new Date().toISOString(),
       };
     });
@@ -291,15 +304,11 @@ async function runCloudCron() {
 
     if (tgChanged) {
       await redis.set(TELEGRAM_HISTORY_KEY, JSON.stringify(updatedTgHistory));
-      const resolvedTg = updatedTgHistory.filter((r: any) => r.status === 'ganado' || r.status === 'perdido');
-      const wonTg = resolvedTg.filter((r: any) => r.status === 'ganado').length;
-      const brierEntries = resolvedTg.filter((r: any) => typeof r.brierScore === 'number');
-      const avgBrier =
-        brierEntries.length > 0
-          ? (brierEntries.reduce((acc: number, r: any) => acc + r.brierScore, 0) / brierEntries.length).toFixed(4)
-          : 'N/A';
+      const benchmark = computeTelegramBenchmarkMetrics(updatedTgHistory);
+      await redis.set(TELEGRAM_METRICS_KEY, JSON.stringify(benchmark));
+      const o = benchmark.overall;
       console.log(
-        `[Cloud Cron] Historial Telegram actualizado. Acierto: ${wonTg}/${resolvedTg.length} | Brier medio: ${avgBrier}`
+        `[Cloud Cron] Métricas Telegram (${o.count} resueltos): Acierto=${o.hitRatePct}% | ROI=${o.roiPct}% | Brier=${o.avgBrierScore ?? 'N/A'} | BaseBrier=${o.avgBaselineBrierScore ?? 'N/A'} | Delta=${o.brierDeltaVsBaseline ?? 'N/A'}`
       );
     } else {
       console.log('[Cloud Cron] No hubo cambios en el historial de Telegram pendiente.');
@@ -342,6 +351,7 @@ async function runCloudCron() {
         edgePct: pick.edgePct,
         marketCategory: pick.marketCategory,
         modelProb: pick.modelProb,
+        ...(pick.baselineProb !== undefined ? { baselineProb: pick.baselineProb } : {}),
         impliedProb: pick.impliedProb,
         modelVersion: pick.modelVersion,
         leagueName: pick.leagueName,
@@ -349,6 +359,8 @@ async function runCloudCron() {
         stake: pick.stake,
         date: pick.date,
         usedFactors: pick.usedFactors,
+        weightsSnapshot: pick.weightsSnapshot,
+        predictionSnapshot: pick.predictionSnapshot,
         sentAt: new Date().toISOString(),
         status: 'pendiente',
       }));

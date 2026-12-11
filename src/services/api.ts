@@ -1011,7 +1011,7 @@ export function evaluateFinishedMatchesAutomatically(
     newEvaluations.push(evalRecord);
     existingIds.add(m.id);
 
-    // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets:
+    // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets (and corners/cards only when real stats exist):
     const { updatedWeights: wStep, deltas } = calibrateWeights(
       runningWeights,
       m.prediction.factors,
@@ -1019,6 +1019,8 @@ export function evaluateFinishedMatchesAutomatically(
         actualOutcome,
         homeGoals,
         awayGoals,
+        actualCorners: realCorners,
+        actualCards: realCards,
         predictedHomeProb: m.prediction.homeProb,
         predictedDrawProb: m.prediction.drawProb,
         predictedAwayProb: m.prediction.awayProb,
@@ -1026,6 +1028,8 @@ export function evaluateFinishedMatchesAutomatically(
         expectedAwayGoals: m.prediction.expectedAwayGoals,
         predictedOver25Prob: m.prediction.over25Prob,
         predictedBttsProb: m.prediction.bttsProb,
+        expectedCorners: m.prediction.expectedCorners,
+        expectedCards: m.prediction.expectedCards,
       }
     );
     runningWeights = wStep;

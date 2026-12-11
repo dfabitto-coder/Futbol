@@ -333,15 +333,19 @@ export function calibrateWeights(
   const expGoals = (ctx.expectedHomeGoals ?? 1.4) + (ctx.expectedAwayGoals ?? 1.1);
   const goalsError = Math.max(-1.0, Math.min(1.0, (totalGoals - expGoals) / 2.0));
 
-  // 3. Corners error
-  const actualCorners = ctx.actualCorners ?? (totalGoals * 2 + 5);
+  // 3. Corners error (solo si existen córners reales reportados; nunca inventar datos)
+  const hasRealCorners = ctx.actualCorners !== undefined && ctx.actualCorners !== null && ctx.actualCorners > 0;
   const expCorners = ctx.expectedCorners ?? 9.5;
-  const cornersError = Math.max(-1.0, Math.min(1.0, (actualCorners - expCorners) / 4.0));
+  const cornersError = hasRealCorners
+    ? Math.max(-1.0, Math.min(1.0, (ctx.actualCorners! - expCorners) / 4.0))
+    : 0;
 
-  // 4. Cards error
-  const actualCards = ctx.actualCards ?? (Math.abs(homeGoals - awayGoals) === 1 ? 5 : 3);
+  // 4. Cards error (solo si existen tarjetas reales reportadas; nunca inventar datos)
+  const hasRealCards = ctx.actualCards !== undefined && ctx.actualCards !== null && ctx.actualCards > 0;
   const expCards = ctx.expectedCards ?? 4.0;
-  const cardsError = Math.max(-1.0, Math.min(1.0, (actualCards - expCards) / 2.5));
+  const cardsError = hasRealCards
+    ? Math.max(-1.0, Math.min(1.0, (ctx.actualCards! - expCards) / 2.5))
+    : 0;
 
   // Soft gradient clipping (Huber-style) prevents erratic reactions to freak upsets
   const maxGradientStep = 0.60;

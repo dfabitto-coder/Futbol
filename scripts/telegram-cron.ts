@@ -31,7 +31,7 @@ const redis = new Redis({
 const MY_EMAIL = process.env.MY_EMAIL || 'default';
 const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
 const USER_DATA_KEY = `${MY_EMAIL}:user_data`;
-const TELEGRAM_HISTORY_KEY = `${MY_EMAIL}:telegram_history`; // 🚨 NUEVA LLAVE
+const TELEGRAM_HISTORY_KEY = `${MY_EMAIL}:telegram_history`;
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -65,6 +65,15 @@ async function runCloudCron() {
 
   if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   if (process.env.TELEGRAM_CHAT_ID) config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
+
+  // 🚨 FILTRO MOVIDO AQUÍ: Revisa la hora ANTES de hacer peticiones y gastar créditos
+  const check = evaluateSmartQuotaSchedule(config, 45, new Date());
+  if (!check.shouldTrigger && !forceSend) {
+    console.log(`[Filtro Inteligente] ${check.reason}`);
+    process.exit(0); // Se apaga inmediatamente sin gastar API ni ESPN
+  }
+  const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
+  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
 
   // 2. Leer datos del usuario
   let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
@@ -126,7 +135,6 @@ async function runCloudCron() {
   }
 
   // 🚨 4.5 AUDITORÍA FORENSE DE TELEGRAM EN LA NUBE
-  // Esto soluciona el problema de los "Pendientes" que se quedan por días
   console.log('[Cloud Cron] Auditando historial de Telegram pendiente...');
   let tgHistory: any[] = [];
   try {
@@ -138,7 +146,6 @@ async function runCloudCron() {
   if (tgHistory.length > 0) {
     let tgChanged = false;
 
-    // Mapas para buscar de forma rápida (por si ESPN ya no tiene el partido, usamos userData.records)
     const matchById = new Map(enrichedMatches.map(m => [m.id, m]));
     const matchByName = new Map(enrichedMatches.map(m => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m]));
     const historyById = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchId, r]));
@@ -147,7 +154,6 @@ async function runCloudCron() {
     const updatedTgHistory = tgHistory.map(tgRecord => {
       if (tgRecord.status !== 'pendiente') return tgRecord;
 
-      // 1. Buscar los datos del partido (en la data fresca de ESPN o en el historial profundo guardado)
       const freshMatch = matchById.get(tgRecord.matchId) || matchByName.get(tgRecord.matchName);
       const evalRecord = historyById.get(tgRecord.matchId) || historyByName.get(tgRecord.matchName);
 
@@ -164,10 +170,9 @@ async function runCloudCron() {
         actualCorners = evalRecord.matchStats.totalCorners ?? 9;
         actualCards = evalRecord.matchStats.totalCards ?? 4;
       } else {
-        return tgRecord; // No tenemos datos aún, se queda pendiente
+        return tgRecord; 
       }
 
-      // 2. Filtro de integridad (0 tarjetas/córners = anulado)
       const pickStr = String(tgRecord.pick || '').toUpperCase();
       const isMissingData = (pickStr.includes('CARDS') && actualCards === 0) ||
                             (pickStr.includes('CORNERS') && actualCorners === 0);
@@ -177,7 +182,6 @@ async function runCloudCron() {
         return { ...tgRecord, status: 'anulado', actualResult: 'Datos ESPN incompletos (Anulado)', profitOrLoss: 0 };
       }
 
-      // 3. Usar el motor oficial
       const { won, isVoid } = evaluateSingleSelectionOutcome(
         tgRecord.pick, tgRecord.selectionName, tgRecord.matchName,
         homeGoals, awayGoals, actualCorners, actualCards
@@ -207,17 +211,7 @@ async function runCloudCron() {
     }
   }
 
-  // 5. Filtro Inteligente de Envío a Telegram
-  const check = evaluateSmartQuotaSchedule(config, 45, new Date());
-  if (!check.shouldTrigger && !forceSend) {
-    console.log(`[Filtro Inteligente] ${check.reason}`);
-    process.exit(0);
-  }
-
-  const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
-  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
-
-  // 6. Enviar a Telegram
+  // 5. Enviar a Telegram
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
@@ -234,10 +228,9 @@ async function runCloudCron() {
 
   console.log(`[Telegram Éxito] Enviados ${sendResult.sentCount} picks.`);
 
-  // 7. Guardar los NUEVOS picks enviados en la llave de Upstash
+  // 6. Guardar los NUEVOS picks enviados en la llave de Upstash
   if (sendResult.sentCount > 0 && sendResult.picksSent.length > 0) {
     try {
-      // Volvemos a leer el historial (ya que pudo haber sido actualizado en el paso 4.5)
       const currentHistory = (await redis.get<any[]>(TELEGRAM_HISTORY_KEY)) || [];
       
       const newRecords = sendResult.picksSent.map(pick => ({
@@ -259,7 +252,7 @@ async function runCloudCron() {
     }
   }
 
-  // 8. Guardar registro de envío
+  // 7. Guardar registro de envío
   if (check.slotDedupeKey) {
     config.lastSentMap = { ...(config.lastSentMap || {}), [check.slotDedupeKey]: new Date().toISOString() };
     await redis.set(SCHEDULE_KEY, JSON.stringify(config));

@@ -401,34 +401,50 @@ export async function sendTelegramHtmlMessage(
     return { ok: false, error: 'Falta Bot Token o Chat ID de Telegram.' };
   }
 
-  try {
-    const url = `https://api.telegram.org/bot${token}/sendMessage`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }),
-    });
+  const url = `https://api.telegram.org/bot${token}/sendMessage`;
+  
+  // 🚨 NUEVO: Lógica de Reintentos (Hasta 3 intentos)
+  const maxRetries = 3;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: htmlText,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      });
 
-    const data = await response.json();
-    if (!response.ok || !data.ok) {
-      return {
-        ok: false,
-        error: data?.description || `Error HTTP ${response.status} al enviar a Telegram`,
-      };
+      const data = await response.json();
+      if (!response.ok || !data.ok) {
+        // Si Telegram responde con error (ej. 400 Bad Request), no reintentamos, porque el mensaje está mal.
+        return {
+          ok: false,
+          error: data?.description || `Error HTTP ${response.status} al enviar a Telegram`,
+        };
+      }
+
+      return { ok: true }; // Éxito en el intento actual
+    } catch (err: any) {
+      console.warn(`[Telegram] Intento ${attempt} de ${maxRetries} falló por red: ${err?.message}`);
+      
+      // Si es el último intento, retornamos el error
+      if (attempt === maxRetries) {
+        return {
+          ok: false,
+          error: err?.message || 'Error de red conectando con api.telegram.org tras varios intentos',
+        };
+      }
+      
+      // Si no es el último intento, esperamos 2 segundos antes de volver a intentar
+      await new Promise(resolve => setTimeout(resolve, 2000));
     }
-
-    return { ok: true };
-  } catch (err: any) {
-    return {
-      ok: false,
-      error: err?.message || 'Error de red conectando con api.telegram.org',
-    };
   }
+
+  return { ok: false, error: 'Error desconocido' };
 }
 
 export async function sendTop2UpcomingToTelegram(params: {

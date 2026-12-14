@@ -779,12 +779,10 @@ async function runCloudCron() {
       const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
 
       const marketProb =
-        typeof tgRecord.marketFairProb === 'number'
+        typeof tgRecord.marketFairProb === 'number' &&
+        tgRecord.marketFairProb > 0 &&
+        tgRecord.marketFairProb < 1
           ? tgRecord.marketFairProb
-          : typeof tgRecord.impliedProb === 'number' && tgRecord.impliedProb > 0 && tgRecord.impliedProb < 1
-          ? tgRecord.impliedProb
-          : typeof tgRecord.odds === 'number' && tgRecord.odds > 1.01
-          ? 1 / tgRecord.odds
           : undefined;
 
       const brierScore =
@@ -798,7 +796,7 @@ async function runCloudCron() {
       const marketBrierScore =
         !isVoid && marketProb !== undefined
           ? Number(Math.pow(marketProb - (won ? 1 : 0), 2).toFixed(4))
-          : tgRecord.marketBrierScore;
+          : undefined;
 
       const logLoss =
         !isVoid && typeof tgRecord.modelProb === 'number'
@@ -811,7 +809,7 @@ async function runCloudCron() {
       const marketLogLoss =
         !isVoid && marketProb !== undefined
           ? calculateBinaryLogLoss(marketProb, won)
-          : tgRecord.marketLogLoss;
+          : undefined;
 
       // CLV real si capturamos la cuota de cierre en pre_match_snapshots; si no, mantener estimado si existía
       const preSnap = preMatchSnapshots[tgRecord.matchId];

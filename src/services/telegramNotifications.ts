@@ -739,18 +739,14 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
         ? Number(Math.pow(rec.baselineProb - (isWin ? 1 : 0), 2).toFixed(4))
         : undefined;
     const marketProb =
-      typeof rec.marketFairProb === 'number'
+      typeof rec.marketFairProb === 'number' && rec.marketFairProb > 0 && rec.marketFairProb < 1
         ? rec.marketFairProb
-        : typeof rec.impliedProb === 'number' && rec.impliedProb > 0 && rec.impliedProb < 1
-        ? rec.impliedProb
-        : typeof rec.odds === 'number' && rec.odds > 1.01
-        ? 1 / rec.odds
         : undefined;
     const marketBrier =
-      typeof rec.marketBrierScore === 'number'
-        ? rec.marketBrierScore
-        : marketProb !== undefined
-        ? Number(Math.pow(marketProb - (isWin ? 1 : 0), 2).toFixed(4))
+      marketProb !== undefined
+        ? typeof rec.marketBrierScore === 'number'
+          ? rec.marketBrierScore
+          : Number(Math.pow(marketProb - (isWin ? 1 : 0), 2).toFixed(4))
         : undefined;
 
     const logLoss =
@@ -766,10 +762,10 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
         ? calculateBinaryLogLoss(rec.baselineProb, isWin)
         : undefined;
     const marketLogLoss =
-      typeof rec.marketLogLoss === 'number'
-        ? rec.marketLogLoss
-        : marketProb !== undefined
-        ? calculateBinaryLogLoss(marketProb, isWin)
+      marketProb !== undefined
+        ? typeof rec.marketLogLoss === 'number'
+          ? rec.marketLogLoss
+          : calculateBinaryLogLoss(marketProb, isWin)
         : undefined;
 
     const clvVal = typeof rec.clvPct === 'number' ? rec.clvPct : undefined;

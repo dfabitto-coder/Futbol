@@ -772,12 +772,7 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
         ? calculateBinaryLogLoss(marketProb, isWin)
         : undefined;
 
-    const clvVal =
-      typeof rec.clvPct === 'number'
-        ? rec.clvPct
-        : typeof rec.clvEstimatedPct === 'number'
-        ? rec.clvEstimatedPct
-        : undefined;
+    const clvVal = typeof rec.clvPct === 'number' ? rec.clvPct : undefined;
 
     const versionKey = String(rec.modelVersion || 'sin_version');
     const marketKey =
@@ -1079,7 +1074,9 @@ export async function sendTop2UpcomingToTelegram(params: {
       ...(baselineProb !== undefined ? { baselineProb: Number(baselineProb.toFixed(4)) } : {}),
       ...(candidateProb !== undefined ? { candidateProb: Number(candidateProb.toFixed(4)) } : {}),
       impliedProb: item.signal.impliedProb,
-      marketFairProb: item.signal.impliedProb,
+      ...(item.signal.pinnacleFairOdds && item.signal.pinnacleFairOdds > 1.01
+        ? { marketFairProb: Number((1 / item.signal.pinnacleFairOdds).toFixed(4)) }
+        : {}),
       clvEstimatedPct: item.signal.clvEstimatedPct,
       modelVersion,
       leagueName: item.match.leagueName,

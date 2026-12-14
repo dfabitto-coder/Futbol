@@ -1199,10 +1199,11 @@ function parseTeamLastFiveSummary(
 
   for (const ev of events) {
     const evMs = ev?.gameDate ? new Date(ev.gameDate).getTime() : NaN;
-    if (Number.isFinite(evMs) && Number.isFinite(kickoffMs) && evMs < kickoffMs) {
-      if (mostRecentPastMs === undefined || evMs > mostRecentPastMs) {
-        mostRecentPastMs = evMs;
-      }
+    if (!Number.isFinite(evMs) || (Number.isFinite(kickoffMs) && evMs >= kickoffMs)) {
+      continue;
+    }
+    if (mostRecentPastMs === undefined || evMs > mostRecentPastMs) {
+      mostRecentPastMs = evMs;
     }
 
     const hScore = Number(ev?.homeTeamScore);

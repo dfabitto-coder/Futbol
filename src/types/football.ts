@@ -72,10 +72,13 @@ export interface TeamStats {
   possessionAvg?: number;
   shotsOnTargetAvg?: number;
   eloRating?: number;
-  // Independent Corners Model (Last 10 matches averages from ESPN)
+  // Recent 5 games real averages from ESPN summary
+  recentGoalsForAvg?: number;
+  recentGoalsAgainstAvg?: number;
+  // Independent Corners Model (real stats when available)
   cornersForAvg?: number;
   cornersAgainstAvg?: number;
-  // Independent Cards Model (Team fouls & cards averages from ESPN)
+  // Independent Cards Model (real stats when available)
   foulsAvg?: number;
   cardsAvg?: number;
 }
@@ -303,6 +306,16 @@ export interface Match {
   matchStats?: RealMatchStats;
   refereeName?: string;
   refereeCardsAvg?: number;
+  dataAvailability?: {
+    hasStandings: boolean;
+    hasRecentGames: boolean;
+    hasRealXG: boolean;
+    hasInjuries: boolean;
+    hasLineups: boolean;
+    hasRealCornersStats: boolean;
+    hasRealCardsStats: boolean;
+    hasRealRefereeStats: boolean;
+  };
 }
 
 export type ValidationStatus = 'acertado' | 'fallido' | 'anulado' | 'pendiente';
@@ -396,6 +409,19 @@ export interface AuditLogEntry {
   impact: string;
 }
 
+export interface CornersCalibrationParams {
+  scale: number;
+  bias: number;
+  sampleCount: number;
+}
+
+export interface CardsCalibrationParams {
+  scale: number;
+  bias: number;
+  dispersionR: number;
+  sampleCount: number;
+}
+
 export interface ModelWeights {
   xGAttack: number;
   xGDefense: number;
@@ -413,6 +439,8 @@ export interface ModelWeights {
   cleanSheetStreak: number;
   travelFatigue: number;
   volatilityIndex: number;
+  cornersCalibration?: CornersCalibrationParams;
+  cardsCalibration?: CardsCalibrationParams;
   lastCalibrated?: string;
   calibrationIterations?: number;
   version?: string;

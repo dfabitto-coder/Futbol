@@ -3,11 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { TeamStats } from '../types/football';
+import { CardsCalibrationParams, TeamStats } from '../types/football';
+
+export const DEFAULT_CARDS_CALIBRATION: CardsCalibrationParams = {
+  scale: 1.0,
+  bias: 0.0,
+  dispersionR: 8.5,
+  sampleCount: 0,
+};
 
 export interface CardsModelProjection {
   refereeName: string;
   refereeCardsAvg: number;
+  hasRealCardsInputs: boolean;
   homeFoulsAvg: number;
   awayFoulsAvg: number;
   expectedTotalFouls: number;
@@ -73,44 +81,45 @@ export function negativeBinomialUpperTail(mu: number, r: number, minCards: numbe
 
 /**
  * Independent Statistical Module for CARDS (Tarjetas)
- * Uses a Negative Binomial distribution parameterized by:
- * 1. Assigned Referee's average cards per match (from ESPN officials or competition referee baseline)
- * 2. Both teams' average fouls committed per match (from ESPN team statistics)
+ * Usa faltas/tarjetas/árbitro reales cuando existen; cuando son desconocidos aplica una media base neutra
+ * más la calibración dedicada (scale + bias + dispersionR) entrenada únicamente con tarjetas reales.
  */
 export function calculateCardsNegativeBinomialModel(
   home: TeamStats,
   away: TeamStats,
-  refereeInfo?: { name?: string; cardsAvg?: number }
+  refereeInfo?: { name?: string; cardsAvg?: number },
+  calibration?: CardsCalibrationParams
 ): CardsModelProjection {
-  const refereeName = refereeInfo?.name || 'Árbitro Oficial Asignado';
+  const refereeName = refereeInfo?.name || 'Árbitro no asignado';
+  const hasRealCardsInputs =
+    (home.foulsAvg !== undefined && away.foulsAvg !== undefined) ||
+    (home.cardsAvg !== undefined && away.cardsAvg !== undefined) ||
+    refereeInfo?.cardsAvg !== undefined;
 
-  // Team fouls committed averages (extracted from ESPN or derived from team tactical intensity)
-  const homeFoulsAvg = home.foulsAvg ?? 11.8;
-  const awayFoulsAvg = away.foulsAvg ?? 12.4;
+  const homeFoulsAvg = home.foulsAvg ?? 12.0;
+  const awayFoulsAvg = away.foulsAvg ?? 12.0;
   const expectedTotalFouls = Number((homeFoulsAvg + awayFoulsAvg).toFixed(1));
 
-  // Team historical cards per match average
-  const homeCardsAvg = home.cardsAvg ?? Number((homeFoulsAvg * 0.165).toFixed(2));
-  const awayCardsAvg = away.cardsAvg ?? Number((awayFoulsAvg * 0.172).toFixed(2));
+  const homeCardsAvg = home.cardsAvg ?? Number((homeFoulsAvg * 0.17).toFixed(2));
+  const awayCardsAvg = away.cardsAvg ?? Number((awayFoulsAvg * 0.17).toFixed(2));
   const teamsCardsBaseline = homeCardsAvg + awayCardsAvg;
 
-  // Referee cards per match average
-  const refereeCardsAvg =
-    refereeInfo?.cardsAvg ??
-    Number(((teamsCardsBaseline + 4.15) / 2).toFixed(2));
+  const refereeCardsAvg = refereeInfo?.cardsAvg ?? 4.1;
 
-  // Expected total cards combining referee strictness (52%), team foul intensity (33%), and team card rate (15%)
   const foulsImpliedCards = expectedTotalFouls * 0.17;
-  const rawExpectedCards =
-    0.52 * refereeCardsAvg + 0.33 * foulsImpliedCards + 0.15 * teamsCardsBaseline;
+  const baseExpectedCards = hasRealCardsInputs
+    ? 0.52 * refereeCardsAvg + 0.33 * foulsImpliedCards + 0.15 * teamsCardsBaseline
+    : 4.1;
+
+  const cal = calibration || DEFAULT_CARDS_CALIBRATION;
+  const rawExpectedCards = baseExpectedCards * (cal.scale ?? 1.0) + (cal.bias ?? 0.0);
 
   const expectedTotalCards = Math.max(
     2.2,
     Math.min(7.8, Number(rawExpectedCards.toFixed(2)))
   );
 
-  // Overdispersion parameter r = 8.5 (models clustering of cards in heated matches)
-  const dispersionParameterR = 8.5;
+  const dispersionParameterR = Math.max(4.0, Math.min(20.0, cal.dispersionR ?? 8.5));
 
   const over35CardsProb = negativeBinomialUpperTail(expectedTotalCards, dispersionParameterR, 4);
   const under35CardsProb = Number((1 - over35CardsProb).toFixed(4));
@@ -124,6 +133,7 @@ export function calculateCardsNegativeBinomialModel(
   return {
     refereeName,
     refereeCardsAvg,
+    hasRealCardsInputs,
     homeFoulsAvg,
     awayFoulsAvg,
     expectedTotalFouls,
@@ -137,3 +147,40 @@ export function calculateCardsNegativeBinomialModel(
     under55CardsProb,
   };
 }
+
+/**
+ * Calibración dedicada del motor de Tarjetas usando únicamente tarjetas reales reportadas.
+ */
+export function calibrateCardsModel(
+  current: CardsCalibrationParams | undefined,
+  predictedExpectedCards: number,
+  actualCards: number | undefined
+): CardsCalibrationParams {
+  const base = current || { ...DEFAULT_CARDS_CALIBRATION };
+  if (
+    actualCards === undefined ||
+    actualCards === null ||
+    !Number.isFinite(actualCards) ||
+    actualCards <= 0 ||
+    !Number.isFinite(predictedExpectedCards) ||
+    predictedExpectedCards <= 0
+  ) {
+    return base;
+  }
+
+  const error = Math.max(-3.0, Math.min(3.0, actualCards - predictedExpectedCards));
+  const n = base.sampleCount || 0;
+  const lr = 0.03 * (25 / (25 + Math.min(n, 200)));
+
+  const nextBias = Math.max(-1.0, Math.min(1.0, Number((base.bias + lr * error).toFixed(4))));
+  const relErr = error / Math.max(3.0, predictedExpectedCards);
+  const nextScale = Math.max(0.85, Math.min(1.15, Number((base.scale + lr * 0.25 * relErr).toFixed(4))));
+
+  return {
+    scale: nextScale,
+    bias: nextBias,
+    dispersionR: base.dispersionR ?? 8.5,
+    sampleCount: n + 1,
+  };
+}
+

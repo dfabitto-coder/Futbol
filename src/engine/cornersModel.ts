@@ -3,13 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { TeamStats } from '../types/football';
+import { CornersCalibrationParams, TeamStats } from '../types/football';
+
+export const DEFAULT_CORNERS_CALIBRATION: CornersCalibrationParams = {
+  scale: 1.0,
+  bias: 0.0,
+  sampleCount: 0,
+};
 
 export interface CornersModelProjection {
   homeCornersForAvg10: number;
   homeCornersAgainstAvg10: number;
   awayCornersForAvg10: number;
   awayCornersAgainstAvg10: number;
+  hasRealTeamCorners: boolean;
   expectedHomeCorners: number;
   expectedAwayCorners: number;
   expectedTotalCorners: number;
@@ -47,40 +54,41 @@ export function poissonUpperTail(lambda: number, minCount: number): number {
 
 /**
  * Independent Statistical Module for CORNERS (Over/Under)
- * Uses each team's last 10 matches average of corners won and corners conceded
- * extracted from ESPN statistics to parameterize an independent Poisson process.
+ * Usa estadísticas reales de córners cuando existen; si son desconocidas, usa una media base neutra
+ * más la calibración dedicada (scale + bias) entrenada únicamente sobre resultados reales de córners.
  */
 export function calculateCornersPoissonModel(
   home: TeamStats,
-  away: TeamStats
+  away: TeamStats,
+  calibration?: CornersCalibrationParams
 ): CornersModelProjection {
-  // Extract last 10 matches corners averages from ESPN team stats (with realistic tactical fallback if partial)
-  const homeCornersForAvg10 =
-    home.cornersForAvg ??
-    Number((4.6 + ((home.possessionAvg ?? 51) - 50) * 0.08 + ((home.shotsOnTargetAvg ?? 4.8) - 4.5) * 0.35).toFixed(2));
-  const homeCornersAgainstAvg10 =
-    home.cornersAgainstAvg ??
-    Number((4.3 + (50 - (home.possessionAvg ?? 51)) * 0.07).toFixed(2));
+  const hasRealTeamCorners =
+    home.cornersForAvg !== undefined &&
+    home.cornersAgainstAvg !== undefined &&
+    away.cornersForAvg !== undefined &&
+    away.cornersAgainstAvg !== undefined;
 
-  const awayCornersForAvg10 =
-    away.cornersForAvg ??
-    Number((4.2 + ((away.possessionAvg ?? 49) - 50) * 0.08 + ((away.shotsOnTargetAvg ?? 4.0) - 4.2) * 0.35).toFixed(2));
-  const awayCornersAgainstAvg10 =
-    away.cornersAgainstAvg ??
-    Number((4.8 + (50 - (away.possessionAvg ?? 49)) * 0.07).toFixed(2));
+  const homeCornersForAvg10 = home.cornersForAvg ?? 5.0;
+  const homeCornersAgainstAvg10 = home.cornersAgainstAvg ?? 4.4;
+  const awayCornersForAvg10 = away.cornersForAvg ?? 4.4;
+  const awayCornersAgainstAvg10 = away.cornersAgainstAvg ?? 5.0;
 
-  // Bivariate corner expectation from For/Against last 10 games averages
-  const expectedHomeCorners = Math.max(
+  const baseHome = Math.max(
     2.5,
     Math.min(8.5, Number(((homeCornersForAvg10 + awayCornersAgainstAvg10) / 2).toFixed(2)))
   );
-  const expectedAwayCorners = Math.max(
+  const baseAway = Math.max(
     2.0,
     Math.min(7.5, Number(((awayCornersForAvg10 + homeCornersAgainstAvg10) / 2).toFixed(2)))
   );
-  const expectedTotalCorners = Number((expectedHomeCorners + expectedAwayCorners).toFixed(2));
 
-  // Over/Under lines via independent Poisson distribution
+  const cal = calibration || DEFAULT_CORNERS_CALIBRATION;
+  const rawTotal = (baseHome + baseAway) * (cal.scale ?? 1.0) + (cal.bias ?? 0.0);
+  const expectedTotalCorners = Math.max(5.5, Math.min(14.5, Number(rawTotal.toFixed(2))));
+  const ratio = baseHome + baseAway > 0 ? expectedTotalCorners / (baseHome + baseAway) : 1;
+  const expectedHomeCorners = Number((baseHome * ratio).toFixed(2));
+  const expectedAwayCorners = Number((baseAway * ratio).toFixed(2));
+
   const over85Prob = poissonUpperTail(expectedTotalCorners, 9);
   const under85Prob = Number((1 - over85Prob).toFixed(4));
 
@@ -95,6 +103,7 @@ export function calculateCornersPoissonModel(
     homeCornersAgainstAvg10,
     awayCornersForAvg10,
     awayCornersAgainstAvg10,
+    hasRealTeamCorners,
     expectedHomeCorners,
     expectedAwayCorners,
     expectedTotalCorners,
@@ -106,3 +115,39 @@ export function calculateCornersPoissonModel(
     under105Prob,
   };
 }
+
+/**
+ * Calibración dedicada del motor de Córners usando únicamente córners reales reportados.
+ */
+export function calibrateCornersModel(
+  current: CornersCalibrationParams | undefined,
+  predictedExpectedCorners: number,
+  actualCorners: number | undefined
+): CornersCalibrationParams {
+  const base = current || { ...DEFAULT_CORNERS_CALIBRATION };
+  if (
+    actualCorners === undefined ||
+    actualCorners === null ||
+    !Number.isFinite(actualCorners) ||
+    actualCorners <= 0 ||
+    !Number.isFinite(predictedExpectedCorners) ||
+    predictedExpectedCorners <= 0
+  ) {
+    return base;
+  }
+
+  const error = Math.max(-4.0, Math.min(4.0, actualCorners - predictedExpectedCorners));
+  const n = base.sampleCount || 0;
+  const lr = 0.03 * (25 / (25 + Math.min(n, 200)));
+
+  const nextBias = Math.max(-1.5, Math.min(1.5, Number((base.bias + lr * error).toFixed(4))));
+  const relErr = error / Math.max(6.0, predictedExpectedCorners);
+  const nextScale = Math.max(0.85, Math.min(1.15, Number((base.scale + lr * 0.25 * relErr).toFixed(4))));
+
+  return {
+    scale: nextScale,
+    bias: nextBias,
+    sampleCount: n + 1,
+  };
+}
+

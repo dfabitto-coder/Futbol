@@ -5,17 +5,18 @@
 
 import { Redis } from '@upstash/redis';
 import {
+  calculateBinaryLogLoss,
   computeTelegramBenchmarkMetrics,
-  DEFAULT_TELEGRAM_BOT_TOKEN,
-  DEFAULT_TELEGRAM_CHAT_ID,
   evaluateSmartQuotaSchedule,
   getDefaultNotificationConfig,
   NotificationScheduleConfig,
+  PredictionSnapshot,
   sendTop2UpcomingToTelegram,
 } from '../src/services/telegramNotifications';
 import {
   fetchMatchesDirectlyFromEspn,
   hydrateMatchesWithLiveOddsApi,
+  hydrateUpcomingMatchesWithEspnSummary,
 } from '../src/services/espnDirect';
 import {
   enrichMatchesWithEngine,
@@ -24,9 +25,15 @@ import {
   formatActualResultDetail,
 } from '../src/services/api';
 import { classifyMarketCategory } from '../src/context/FilterContext';
-import { calibrateWeights, DEFAULT_MODEL_WEIGHTS } from '../src/engine/quantitativeModel';
+import {
+  calculateBrierScore,
+  calculateLogLoss,
+  calibrateWeights,
+  DEFAULT_MODEL_WEIGHTS,
+  runModelInference,
+} from '../src/engine/quantitativeModel';
 import { DEFAULT_BANKROLL } from '../src/engine/valueBetting';
-import { SearchProfile } from '../src/types/football';
+import { Match, ModelWeights, QuantitativeFactors, SearchProfile } from '../src/types/football';
 
 const redis = new Redis({
   url: process.env.UPSTASH_REDIS_REST_URL!,
@@ -38,6 +45,123 @@ const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
 const USER_DATA_KEY = `${MY_EMAIL}:user_data`;
 const TELEGRAM_HISTORY_KEY = `${MY_EMAIL}:telegram_history`;
 const TELEGRAM_METRICS_KEY = `${MY_EMAIL}:telegram_metrics`;
+const PRE_MATCH_SNAPSHOTS_KEY = `${MY_EMAIL}:pre_match_snapshots`;
+
+const MIN_PROSPECTIVE_SAMPLES = 30;
+const MAX_STALE_CHALLENGER_SAMPLES = 60;
+const MIN_BRIER_IMPROVEMENT = 0.002;
+const SNAPSHOT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface PreMatchMatchSnapshot {
+  matchId: string;
+  matchName: string;
+  leagueId: string;
+  leagueName: string;
+  date: string;
+  capturedAt: string;
+  updatedAt: string;
+  championVersion: string;
+  challengerVersion: string;
+  usedFactors: QuantitativeFactors;
+  championSnapshot: PredictionSnapshot;
+  challengerSnapshot: PredictionSnapshot;
+  baselineSnapshot: PredictionSnapshot;
+  marketFairProbs?: { p1: number; pX: number; p2: number };
+  openingPickOdds?: Record<string, number>;
+  closingPickOdds?: Record<string, number>;
+  dataAvailability?: Match['dataAvailability'];
+  evaluatedOutOfSample?: boolean;
+  evaluatedAt?: string;
+}
+
+interface ChallengerValidationState {
+  startedAt: string;
+  sampleCount: number;
+  championBrierSum: number;
+  challengerBrierSum: number;
+  baselineBrierSum: number;
+  marketBrierSum: number;
+  marketCount: number;
+  championLogLossSum: number;
+  challengerLogLossSum: number;
+  baselineLogLossSum: number;
+  marketLogLossSum: number;
+  cornersSampleCount: number;
+  championCornersSeSum: number;
+  challengerCornersSeSum: number;
+  baselineCornersSeSum: number;
+  cardsSampleCount: number;
+  championCardsSeSum: number;
+  challengerCardsSeSum: number;
+  baselineCardsSeSum: number;
+  lastPromotedAt?: string;
+  promotionsCount: number;
+  lastDecision?: string;
+}
+
+function createEmptyValidationState(prev?: Partial<ChallengerValidationState>): ChallengerValidationState {
+  return {
+    startedAt: new Date().toISOString(),
+    sampleCount: 0,
+    championBrierSum: 0,
+    challengerBrierSum: 0,
+    baselineBrierSum: 0,
+    marketBrierSum: 0,
+    marketCount: 0,
+    championLogLossSum: 0,
+    challengerLogLossSum: 0,
+    baselineLogLossSum: 0,
+    marketLogLossSum: 0,
+    cornersSampleCount: 0,
+    championCornersSeSum: 0,
+    challengerCornersSeSum: 0,
+    baselineCornersSeSum: 0,
+    cardsSampleCount: 0,
+    championCardsSeSum: 0,
+    challengerCardsSeSum: 0,
+    baselineCardsSeSum: 0,
+    lastPromotedAt: prev?.lastPromotedAt,
+    promotionsCount: prev?.promotionsCount || 0,
+    lastDecision: prev?.lastDecision,
+  };
+}
+
+function buildSnapshotFromInference(
+  inf: ReturnType<typeof runModelInference>
+): PredictionSnapshot {
+  return {
+    homeProb: inf.dixonColes.homeProb,
+    drawProb: inf.dixonColes.drawProb,
+    awayProb: inf.dixonColes.awayProb,
+    expectedHomeGoals: inf.lambda,
+    expectedAwayGoals: inf.mu,
+    over25Prob: inf.dixonColes.over25Prob,
+    bttsProb: inf.dixonColes.bttsYesProb,
+    expectedCorners: inf.expectedCorners,
+    expectedCards: inf.expectedCards,
+  };
+}
+
+function extractPickOddsMap(match: Match): Record<string, number> {
+  const oddsMap: Record<string, number> = {};
+  for (const sig of match.prediction?.allSignals || []) {
+    if (sig?.pick && typeof sig.bestOdds === 'number' && sig.bestOdds > 1.01) {
+      oddsMap[sig.pick] = sig.bestOdds;
+    }
+  }
+  return oddsMap;
+}
+
+function dataRichnessScore(da?: Match['dataAvailability']): number {
+  if (!da) return 0;
+  return (
+    (da.hasStandings ? 1 : 0) +
+    (da.hasRecentGames ? 2 : 0) +
+    (da.hasLineups ? 3 : 0) +
+    (da.hasRealXG ? 2 : 0) +
+    (da.hasInjuries ? 2 : 0)
+  );
+}
 
 const DEFAULT_CRON_PROFILE: SearchProfile = {
   id: 'profile_default',
@@ -47,8 +171,37 @@ const DEFAULT_CRON_PROFILE: SearchProfile = {
   minConfidence: 60,
   minOdds: 1.25,
   maxOdds: 5.5,
-  selectedLeagues: ['col.1', 'eng.1', 'esp.1', 'uefa.champions', 'ita.1', 'ger.1', 'fra.1', 'uefa.europa', 'eng.2', 'ned.1', 'por.1', 'bra.1', 'arg.1', 'mex.1', 'usa.1', 'uefa.conference', 'copa.libertadores'],
-  selectedMarkets: ['1X2', 'DoubleChance', 'OverUnder15', 'OverUnder25', 'OverUnder35', 'BTTS', 'AsianHandicap', 'Corners', 'Cards', 'DNB'],
+  selectedLeagues: [
+    'col.1',
+    'eng.1',
+    'esp.1',
+    'uefa.champions',
+    'ita.1',
+    'ger.1',
+    'fra.1',
+    'uefa.europa',
+    'eng.2',
+    'ned.1',
+    'por.1',
+    'bra.1',
+    'arg.1',
+    'mex.1',
+    'usa.1',
+    'uefa.conference',
+    'copa.libertadores',
+  ],
+  selectedMarkets: [
+    '1X2',
+    'DoubleChance',
+    'OverUnder15',
+    'OverUnder25',
+    'OverUnder35',
+    'BTTS',
+    'AsianHandicap',
+    'Corners',
+    'Cards',
+    'DNB',
+  ],
   top5Count: 5,
   filterObjective: 'VALUE',
   minProbability: 50,
@@ -85,13 +238,14 @@ async function runCloudCron() {
   let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
   let bankroll = config.bankroll || DEFAULT_BANKROLL;
   let userData: any = null;
-  
+
   try {
     userData = await redis.get<any>(USER_DATA_KEY);
     if (userData) {
       if (userData.bankroll) bankroll = userData.bankroll;
       if (userData.profiles && Array.isArray(userData.profiles) && userData.profiles.length > 0) {
-        const appProfile = userData.profiles.find((p: any) => p.id === 'profile_default') || userData.profiles[0];
+        const appProfile =
+          userData.profiles.find((p: any) => p.id === 'profile_default') || userData.profiles[0];
         if (appProfile) activeProfile = appProfile;
       }
     }
@@ -99,9 +253,33 @@ async function runCloudCron() {
     console.warn('[Cloud Cron] Aviso leyendo Upstash (UserData):', err?.message);
   }
 
-  // 3. BUSCAR PARTIDOS, HIDRATAR CUOTAS (ODDS API CON RESPALDO ESPN) Y ENRIQUECER
+  if (!userData) {
+    userData = {
+      weights: activeProfile.weights || DEFAULT_MODEL_WEIGHTS,
+      records: [],
+      versions: [],
+      auditLog: [],
+    };
+  }
+
+  // Modelo campeón (activo en producción) vs modelo retador (en sombra, solo se promueve si gana fuera de muestra)
+  let championWeights: ModelWeights = {
+    ...DEFAULT_MODEL_WEIGHTS,
+    ...(userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS),
+  };
+  let candidateWeights: ModelWeights = {
+    ...championWeights,
+    ...(userData.candidateWeights || championWeights),
+  };
+  let validationState: ChallengerValidationState = {
+    ...createEmptyValidationState(),
+    ...(userData.challengerValidation || {}),
+  };
+
+  // 3. BUSCAR PARTIDOS, HIDRATAR DATOS REALES PRE-PARTIDO (ESPN SUMMARY), CUOTAS Y ENRIQUECER
   const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
   let rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
+  rawMatches = await hydrateUpcomingMatchesWithEspnSummary(rawMatches, activeProfile.selectedLeagues);
   if (oddsApiKey) {
     rawMatches = await hydrateMatchesWithLiveOddsApi(
       rawMatches,
@@ -111,11 +289,414 @@ async function runCloudCron() {
     );
   }
 
-  const weights = userData?.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+  let enrichedMatches = enrichMatchesWithEngine(
+    rawMatches,
+    championWeights,
+    bankroll,
+    activeProfile.top5Count || 5,
+    activeProfile
+  );
 
-  const enrichedMatches = enrichMatchesWithEngine(rawMatches, weights, bankroll, activeProfile.top5Count || 5, activeProfile);
+  // =========================================================================
+  // 3.5. GUARDAR INSTANTÁNEAS PRE-PARTIDO PROSPECTIVAS (ANTES DEL INICIO)
+  // =========================================================================
+  let preMatchSnapshots: Record<string, PreMatchMatchSnapshot> = {};
+  try {
+    const savedSnaps = await redis.get<Record<string, PreMatchMatchSnapshot>>(PRE_MATCH_SNAPSHOTS_KEY);
+    if (savedSnaps && typeof savedSnaps === 'object') {
+      preMatchSnapshots = savedSnaps;
+    }
+  } catch (err: any) {
+    console.warn('[Cloud Cron] Error leyendo pre_match_snapshots:', err?.message);
+  }
 
-  // 🚨 4. AUDITORÍA FORENSE Y CALIBRACIÓN DE TELEGRAM PRIMERO (Usa exclusivamente la instantánea original pre-partido)
+  let snapshotsChanged = false;
+  let userDataChanged = false;
+  const nowMs = Date.now();
+  const allowedLeaguesSet = new Set(activeProfile.selectedLeagues || []);
+
+  for (const m of enrichedMatches) {
+    if (m.status !== 'scheduled') continue;
+    if (allowedLeaguesSet.size > 0 && !allowedLeaguesSet.has(m.leagueId)) continue;
+    const kickoffMs = new Date(m.date).getTime();
+    if (!Number.isFinite(kickoffMs) || kickoffMs <= nowMs) continue;
+
+    const currentPickOdds = extractPickOddsMap(m);
+    const ma = m.marketAnalysis;
+    const o1 = ma?.pinnacleFairHome && ma.pinnacleFairHome > 1.01 ? ma.pinnacleFairHome : ma?.consensusHome;
+    const oX = ma?.pinnacleFairDraw && ma.pinnacleFairDraw > 1.01 ? ma.pinnacleFairDraw : ma?.consensusDraw;
+    const o2 = ma?.pinnacleFairAway && ma.pinnacleFairAway > 1.01 ? ma.pinnacleFairAway : ma?.consensusAway;
+    let fairProbs: { p1: number; pX: number; p2: number } | undefined;
+    if (o1 && oX && o2 && o1 > 1.01 && oX > 1.01 && o2 > 1.01) {
+      const r1 = 1 / o1;
+      const rX = 1 / oX;
+      const r2 = 1 / o2;
+      const sum = r1 + rX + r2;
+      if (Number.isFinite(sum) && sum > 0) {
+        fairProbs = {
+          p1: Number((r1 / sum).toFixed(4)),
+          pX: Number((rX / sum).toFixed(4)),
+          p2: Number((r2 / sum).toFixed(4)),
+        };
+      }
+    }
+
+    const existingSnap = preMatchSnapshots[m.id];
+    if (!existingSnap) {
+      const challengerInf = runModelInference(m.homeTeam, m.awayTeam, candidateWeights, {
+        name: m.refereeName,
+        cardsAvg: m.refereeCardsAvg,
+      });
+      const baselineInf = runModelInference(m.homeTeam, m.awayTeam, DEFAULT_MODEL_WEIGHTS, {
+        name: m.refereeName,
+        cardsAvg: m.refereeCardsAvg,
+      });
+      const pred = m.prediction;
+      preMatchSnapshots[m.id] = {
+        matchId: m.id,
+        matchName: `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+        leagueId: m.leagueId,
+        leagueName: m.leagueName,
+        date: m.date,
+        capturedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        championVersion: championWeights.version || DEFAULT_MODEL_WEIGHTS.version || 'v2.7.0-prospectivo',
+        challengerVersion:
+          candidateWeights.version ||
+          championWeights.version ||
+          DEFAULT_MODEL_WEIGHTS.version ||
+          'v2.7.0-prospectivo',
+        usedFactors: pred.factors,
+        championSnapshot: {
+          homeProb: pred.homeProb,
+          drawProb: pred.drawProb,
+          awayProb: pred.awayProb,
+          expectedHomeGoals: pred.expectedHomeGoals,
+          expectedAwayGoals: pred.expectedAwayGoals,
+          over25Prob: pred.over25Prob,
+          bttsProb: pred.bttsProb ?? 0.5,
+          expectedCorners: pred.expectedCorners,
+          expectedCards: pred.expectedCards,
+        },
+        challengerSnapshot: buildSnapshotFromInference(challengerInf),
+        baselineSnapshot: buildSnapshotFromInference(baselineInf),
+        ...(fairProbs ? { marketFairProbs: fairProbs } : {}),
+        openingPickOdds: currentPickOdds,
+        closingPickOdds: currentPickOdds,
+        ...(m.dataAvailability ? { dataAvailability: m.dataAvailability } : {}),
+        evaluatedOutOfSample: false,
+      };
+      snapshotsChanged = true;
+    } else if (!existingSnap.evaluatedOutOfSample) {
+      // Antes del inicio: actualizar cuotas de cierre (para CLV real) y refrescar pronóstico solo si llegaron más datos reales (ej. alineaciones)
+      existingSnap.closingPickOdds = { ...(existingSnap.closingPickOdds || {}), ...currentPickOdds };
+      if (fairProbs) existingSnap.marketFairProbs = fairProbs;
+      if (dataRichnessScore(m.dataAvailability) > dataRichnessScore(existingSnap.dataAvailability)) {
+        const challengerInf = runModelInference(m.homeTeam, m.awayTeam, candidateWeights, {
+          name: m.refereeName,
+          cardsAvg: m.refereeCardsAvg,
+        });
+        const baselineInf = runModelInference(m.homeTeam, m.awayTeam, DEFAULT_MODEL_WEIGHTS, {
+          name: m.refereeName,
+          cardsAvg: m.refereeCardsAvg,
+        });
+        existingSnap.usedFactors = m.prediction.factors;
+        existingSnap.championSnapshot = {
+          homeProb: m.prediction.homeProb,
+          drawProb: m.prediction.drawProb,
+          awayProb: m.prediction.awayProb,
+          expectedHomeGoals: m.prediction.expectedHomeGoals,
+          expectedAwayGoals: m.prediction.expectedAwayGoals,
+          over25Prob: m.prediction.over25Prob,
+          bttsProb: m.prediction.bttsProb ?? 0.5,
+          expectedCorners: m.prediction.expectedCorners,
+          expectedCards: m.prediction.expectedCards,
+        };
+        existingSnap.challengerSnapshot = buildSnapshotFromInference(challengerInf);
+        existingSnap.baselineSnapshot = buildSnapshotFromInference(baselineInf);
+        existingSnap.dataAvailability = m.dataAvailability;
+      }
+      existingSnap.updatedAt = new Date().toISOString();
+      snapshotsChanged = true;
+    }
+  }
+
+  // =========================================================================
+  // 4. VALIDACIÓN PROSPECTIVA FUERA DE MUESTRA (WALK-FORWARD) + COMPUERTA DE PROMOCIÓN
+  //    1) Primero mide Champion vs Challenger vs Baseline vs Mercado en partidos futuros no vistos.
+  //    2) Después entrena SOLO al Challenger (sombra) con la instantánea pre-partido.
+  //    3) Solo despliega (promueve) el Challenger a Champion si gana con muestra suficiente.
+  // =========================================================================
+  const finishedById = new Map<string, Match>(
+    enrichedMatches.filter((m) => m.status === 'finished').map((m) => [m.id, m])
+  );
+  const shadowTrainedMatchIds = new Set<string>();
+  let prospectiveEvaluatedNow = 0;
+
+  for (const snap of Object.values(preMatchSnapshots)) {
+    if (snap.evaluatedOutOfSample) {
+      shadowTrainedMatchIds.add(snap.matchId);
+      continue;
+    }
+    const finished = finishedById.get(snap.matchId);
+    if (!finished || finished.homeScore === undefined || finished.awayScore === undefined) continue;
+
+    const homeGoals = finished.homeScore;
+    const awayGoals = finished.awayScore;
+    const actualOutcome: '1' | 'X' | '2' =
+      homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
+    const realCorners = finished.matchStats?.totalCorners;
+    const realCards = finished.matchStats?.totalCards;
+
+    // FASE A: Medición estrictamente fuera de muestra (antes de entrenar con este partido)
+    const champProbs = {
+      p1: snap.championSnapshot.homeProb,
+      pX: snap.championSnapshot.drawProb,
+      p2: snap.championSnapshot.awayProb,
+    };
+    const challProbs = {
+      p1: snap.challengerSnapshot.homeProb,
+      pX: snap.challengerSnapshot.drawProb,
+      p2: snap.challengerSnapshot.awayProb,
+    };
+    const baseProbs = {
+      p1: snap.baselineSnapshot.homeProb,
+      pX: snap.baselineSnapshot.drawProb,
+      p2: snap.baselineSnapshot.awayProb,
+    };
+
+    validationState.sampleCount += 1;
+    validationState.championBrierSum += calculateBrierScore(champProbs, actualOutcome);
+    validationState.challengerBrierSum += calculateBrierScore(challProbs, actualOutcome);
+    validationState.baselineBrierSum += calculateBrierScore(baseProbs, actualOutcome);
+    validationState.championLogLossSum += calculateLogLoss(champProbs, actualOutcome);
+    validationState.challengerLogLossSum += calculateLogLoss(challProbs, actualOutcome);
+    validationState.baselineLogLossSum += calculateLogLoss(baseProbs, actualOutcome);
+
+    if (snap.marketFairProbs) {
+      validationState.marketCount += 1;
+      validationState.marketBrierSum += calculateBrierScore(snap.marketFairProbs, actualOutcome);
+      validationState.marketLogLossSum += calculateLogLoss(snap.marketFairProbs, actualOutcome);
+    }
+
+    if (
+      realCorners !== undefined &&
+      realCorners > 0 &&
+      snap.championSnapshot.expectedCorners !== undefined &&
+      snap.challengerSnapshot.expectedCorners !== undefined &&
+      snap.baselineSnapshot.expectedCorners !== undefined
+    ) {
+      validationState.cornersSampleCount += 1;
+      validationState.championCornersSeSum += Math.pow(
+        snap.championSnapshot.expectedCorners - realCorners,
+        2
+      );
+      validationState.challengerCornersSeSum += Math.pow(
+        snap.challengerSnapshot.expectedCorners - realCorners,
+        2
+      );
+      validationState.baselineCornersSeSum += Math.pow(
+        snap.baselineSnapshot.expectedCorners - realCorners,
+        2
+      );
+    }
+
+    if (
+      realCards !== undefined &&
+      realCards > 0 &&
+      snap.championSnapshot.expectedCards !== undefined &&
+      snap.challengerSnapshot.expectedCards !== undefined &&
+      snap.baselineSnapshot.expectedCards !== undefined
+    ) {
+      validationState.cardsSampleCount += 1;
+      validationState.championCardsSeSum += Math.pow(snap.championSnapshot.expectedCards - realCards, 2);
+      validationState.challengerCardsSeSum += Math.pow(
+        snap.challengerSnapshot.expectedCards - realCards,
+        2
+      );
+      validationState.baselineCardsSeSum += Math.pow(snap.baselineSnapshot.expectedCards - realCards, 2);
+    }
+
+    // FASE B: Entrenamiento en sombra SOLO del Challenger usando la instantánea pre-partido
+    const { updatedWeights: nextCandidate } = calibrateWeights(candidateWeights, snap.usedFactors, {
+      actualOutcome,
+      homeGoals,
+      awayGoals,
+      actualCorners: realCorners,
+      actualCards: realCards,
+      predictedHomeProb: snap.challengerSnapshot.homeProb,
+      predictedDrawProb: snap.challengerSnapshot.drawProb,
+      predictedAwayProb: snap.challengerSnapshot.awayProb,
+      expectedHomeGoals: snap.challengerSnapshot.expectedHomeGoals,
+      expectedAwayGoals: snap.challengerSnapshot.expectedAwayGoals,
+      predictedOver25Prob: snap.challengerSnapshot.over25Prob,
+      predictedBttsProb: snap.challengerSnapshot.bttsProb,
+      expectedCorners: snap.challengerSnapshot.expectedCorners,
+      expectedCards: snap.challengerSnapshot.expectedCards,
+    });
+    candidateWeights = nextCandidate;
+    snap.evaluatedOutOfSample = true;
+    snap.evaluatedAt = new Date().toISOString();
+    shadowTrainedMatchIds.add(snap.matchId);
+    snapshotsChanged = true;
+    userDataChanged = true;
+    prospectiveEvaluatedNow += 1;
+  }
+
+  // FASE C: Compuertas de promoción independientes (Goles/1X2, Córners, Tarjetas)
+  let championPromoted = false;
+
+  if (validationState.sampleCount >= MIN_PROSPECTIVE_SAMPLES) {
+    const n = validationState.sampleCount;
+    const champBrier = validationState.championBrierSum / n;
+    const challBrier = validationState.challengerBrierSum / n;
+    const baseBrier = validationState.baselineBrierSum / n;
+    const champLL = validationState.championLogLossSum / n;
+    const challLL = validationState.challengerLogLossSum / n;
+    const baseLL = validationState.baselineLogLossSum / n;
+
+    const beatsChampion =
+      challBrier < champBrier - MIN_BRIER_IMPROVEMENT && challLL < champLL;
+    const beatsBaseline =
+      challBrier < baseBrier - MIN_BRIER_IMPROVEMENT && challLL < baseLL;
+
+    if (beatsChampion && beatsBaseline) {
+      const preservedCornersCal = championWeights.cornersCalibration;
+      const preservedCardsCal = championWeights.cardsCalibration;
+      championWeights = {
+        ...candidateWeights,
+        cornersCalibration: preservedCornersCal,
+        cardsCalibration: preservedCardsCal,
+        version: `v2.7.p${(validationState.promotionsCount || 0) + 1}`,
+      };
+      validationState = createEmptyValidationState({
+        lastPromotedAt: new Date().toISOString(),
+        promotionsCount: (validationState.promotionsCount || 0) + 1,
+        lastDecision: `PROMOVIDO 1X2/Goles (n=${n}): Chall Brier=${challBrier.toFixed(4)} vs Champ=${champBrier.toFixed(4)} / Base=${baseBrier.toFixed(4)} | LL=${challLL.toFixed(4)}`,
+      });
+      userData.versions = [
+        {
+          version: championWeights.version,
+          timestamp: new Date().toISOString(),
+          trigger: 'PROSPECTIVE_PROMOTION',
+          evaluatedMatchesCount: n,
+          reason: validationState.lastDecision,
+          deltas: {},
+        },
+        ...(userData.versions || []),
+      ];
+      championPromoted = true;
+      userDataChanged = true;
+      console.log(`[Compuerta Promoción] ✅ ${validationState.lastDecision}`);
+    } else if (n >= MAX_STALE_CHALLENGER_SAMPLES) {
+      // Si tras 60 partidos futuros el Challenger no supera al Champion y al Baseline, descartarlo y reiniciar
+      const resetBase =
+        baseBrier + MIN_BRIER_IMPROVEMENT < champBrier ? { ...DEFAULT_MODEL_WEIGHTS } : { ...championWeights };
+      candidateWeights = {
+        ...resetBase,
+        cornersCalibration: candidateWeights.cornersCalibration,
+        cardsCalibration: candidateWeights.cardsCalibration,
+      };
+      validationState = createEmptyValidationState({
+        lastPromotedAt: validationState.lastPromotedAt,
+        promotionsCount: validationState.promotionsCount,
+        lastDecision: `RECHAZADO Challenger (n=${n}): Chall Brier=${challBrier.toFixed(4)} no superó Champ=${champBrier.toFixed(4)} y Base=${baseBrier.toFixed(4)}. Reiniciado.`,
+      });
+      userDataChanged = true;
+      console.log(`[Compuerta Promoción] ⛔ ${validationState.lastDecision}`);
+    } else {
+      console.log(
+        `[Validación Prospectiva] n=${n}/${MIN_PROSPECTIVE_SAMPLES} | Brier Champ=${champBrier.toFixed(4)} Chall=${challBrier.toFixed(4)} Base=${baseBrier.toFixed(4)} | LL Champ=${champLL.toFixed(4)} Chall=${challLL.toFixed(4)}`
+      );
+    }
+  } else if (prospectiveEvaluatedNow > 0) {
+    console.log(
+      `[Validación Prospectiva] Evaluados +${prospectiveEvaluatedNow} partidos fuera de muestra (acumulado ${validationState.sampleCount}/${MIN_PROSPECTIVE_SAMPLES} para compuerta de promoción).`
+    );
+  }
+
+  // Compuerta independiente para calibración de CÓRNERS (solo datos reales ESPN)
+  if (validationState.cornersSampleCount >= MIN_PROSPECTIVE_SAMPLES) {
+    const nc = validationState.cornersSampleCount;
+    const champMse = validationState.championCornersSeSum / nc;
+    const challMse = validationState.challengerCornersSeSum / nc;
+    const baseMse = validationState.baselineCornersSeSum / nc;
+
+    if (challMse < champMse - 0.05 && challMse < baseMse - 0.05 && candidateWeights.cornersCalibration) {
+      championWeights = {
+        ...championWeights,
+        cornersCalibration: { ...candidateWeights.cornersCalibration },
+      };
+      championPromoted = true;
+      console.log(
+        `[Compuerta Córners] ✅ Promovida calibración de córners (n=${nc}): MSE Chall=${challMse.toFixed(2)} vs Champ=${champMse.toFixed(2)} / Base=${baseMse.toFixed(2)}`
+      );
+    } else if (nc >= MAX_STALE_CHALLENGER_SAMPLES) {
+      candidateWeights = {
+        ...candidateWeights,
+        cornersCalibration: championWeights.cornersCalibration
+          ? { ...championWeights.cornersCalibration }
+          : DEFAULT_MODEL_WEIGHTS.cornersCalibration,
+      };
+    }
+    if (challMse < champMse - 0.05 && challMse < baseMse - 0.05 || nc >= MAX_STALE_CHALLENGER_SAMPLES) {
+      validationState.cornersSampleCount = 0;
+      validationState.championCornersSeSum = 0;
+      validationState.challengerCornersSeSum = 0;
+      validationState.baselineCornersSeSum = 0;
+      userDataChanged = true;
+    }
+  }
+
+  // Compuerta independiente para calibración de TARJETAS (solo datos reales ESPN)
+  if (validationState.cardsSampleCount >= MIN_PROSPECTIVE_SAMPLES) {
+    const nk = validationState.cardsSampleCount;
+    const champMse = validationState.championCardsSeSum / nk;
+    const challMse = validationState.challengerCardsSeSum / nk;
+    const baseMse = validationState.baselineCardsSeSum / nk;
+
+    if (challMse < champMse - 0.02 && challMse < baseMse - 0.02 && candidateWeights.cardsCalibration) {
+      championWeights = {
+        ...championWeights,
+        cardsCalibration: { ...candidateWeights.cardsCalibration },
+      };
+      championPromoted = true;
+      console.log(
+        `[Compuerta Tarjetas] ✅ Promovida calibración de tarjetas (n=${nk}): MSE Chall=${challMse.toFixed(2)} vs Champ=${champMse.toFixed(2)} / Base=${baseMse.toFixed(2)}`
+      );
+    } else if (nk >= MAX_STALE_CHALLENGER_SAMPLES) {
+      candidateWeights = {
+        ...candidateWeights,
+        cardsCalibration: championWeights.cardsCalibration
+          ? { ...championWeights.cardsCalibration }
+          : DEFAULT_MODEL_WEIGHTS.cardsCalibration,
+      };
+    }
+    if (challMse < champMse - 0.02 && challMse < baseMse - 0.02 || nk >= MAX_STALE_CHALLENGER_SAMPLES) {
+      validationState.cardsSampleCount = 0;
+      validationState.championCardsSeSum = 0;
+      validationState.challengerCardsSeSum = 0;
+      validationState.baselineCardsSeSum = 0;
+      userDataChanged = true;
+    }
+  }
+
+  // Limpiar instantáneas de más de 7 días para mantener Redis liviano
+  for (const [id, snap] of Object.entries(preMatchSnapshots)) {
+    const snapDateMs = new Date(snap.date || snap.capturedAt).getTime();
+    if (Number.isFinite(snapDateMs) && nowMs - snapDateMs > SNAPSHOT_RETENTION_MS) {
+      delete preMatchSnapshots[id];
+      snapshotsChanged = true;
+    }
+  }
+
+  if (snapshotsChanged) {
+    await redis.set(PRE_MATCH_SNAPSHOTS_KEY, JSON.stringify(preMatchSnapshots));
+  }
+
+  // =========================================================================
+  // 4.2. AUDITORÍA FORENSE DEL HISTORIAL DE TELEGRAM (BRIER, LOG-LOSS, CLV, LIGA)
+  // =========================================================================
   console.log('[Cloud Cron] Auditando historial de Telegram pendiente...');
   let tgHistory: any[] = [];
   try {
@@ -125,25 +706,17 @@ async function runCloudCron() {
   }
 
   let updatedTgHistory = tgHistory;
-  const calibratedMatchIds = new Set<string>(
-    (userData?.records || []).map((r: any) => r.matchId).filter(Boolean)
-  );
-  const telegramSnapshotMatchIds = new Set<string>(
-    tgHistory
-      .filter((r: any) => r?.matchId && r.usedFactors && r.predictionSnapshot)
-      .map((r: any) => r.matchId)
-  );
-
   if (tgHistory.length > 0) {
     let tgChanged = false;
-    let userDataUpdatedByTg = false;
 
-    const matchById = new Map(enrichedMatches.map(m => [m.id, m]));
-    const matchByName = new Map(enrichedMatches.map(m => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m]));
+    const matchById = new Map(enrichedMatches.map((m) => [m.id, m]));
+    const matchByName = new Map(
+      enrichedMatches.map((m) => [`${m.homeTeam.name} vs ${m.awayTeam.name}`, m])
+    );
     const historyById = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchId, r]));
     const historyByName = new Map<string, any>((userData?.records || []).map((r: any) => [r.matchName, r]));
 
-    updatedTgHistory = tgHistory.map(tgRecord => {
+    updatedTgHistory = tgHistory.map((tgRecord) => {
       if (tgRecord.status !== 'pendiente') return tgRecord;
 
       const freshMatch = matchById.get(tgRecord.matchId) || matchByName.get(tgRecord.matchName);
@@ -174,8 +747,10 @@ async function runCloudCron() {
           : classifyMarketCategory(tgRecord.pick || '', tgRecord.selectionName || '');
 
       const isMissingData =
-        (resolvedCategory === 'TARJETAS' && (actualCards === undefined || actualCards === null || actualCards === 0)) ||
-        (resolvedCategory === 'CORNERS' && (actualCorners === undefined || actualCorners === null || actualCorners === 0));
+        (resolvedCategory === 'TARJETAS' &&
+          (actualCards === undefined || actualCards === null || actualCards === 0)) ||
+        (resolvedCategory === 'CORNERS' &&
+          (actualCorners === undefined || actualCorners === null || actualCorners === 0));
 
       if (isMissingData) {
         tgChanged = true;
@@ -202,6 +777,16 @@ async function runCloudCron() {
       const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
       const stake = tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 1500;
       const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
+
+      const marketProb =
+        typeof tgRecord.marketFairProb === 'number'
+          ? tgRecord.marketFairProb
+          : typeof tgRecord.impliedProb === 'number' && tgRecord.impliedProb > 0 && tgRecord.impliedProb < 1
+          ? tgRecord.impliedProb
+          : typeof tgRecord.odds === 'number' && tgRecord.odds > 1.01
+          ? 1 / tgRecord.odds
+          : undefined;
+
       const brierScore =
         !isVoid && typeof tgRecord.modelProb === 'number'
           ? Number(Math.pow(tgRecord.modelProb - (won ? 1 : 0), 2).toFixed(4))
@@ -210,6 +795,35 @@ async function runCloudCron() {
         !isVoid && typeof tgRecord.baselineProb === 'number'
           ? Number(Math.pow(tgRecord.baselineProb - (won ? 1 : 0), 2).toFixed(4))
           : tgRecord.baselineBrierScore;
+      const marketBrierScore =
+        !isVoid && marketProb !== undefined
+          ? Number(Math.pow(marketProb - (won ? 1 : 0), 2).toFixed(4))
+          : tgRecord.marketBrierScore;
+
+      const logLoss =
+        !isVoid && typeof tgRecord.modelProb === 'number'
+          ? calculateBinaryLogLoss(tgRecord.modelProb, won)
+          : tgRecord.logLoss;
+      const baselineLogLoss =
+        !isVoid && typeof tgRecord.baselineProb === 'number'
+          ? calculateBinaryLogLoss(tgRecord.baselineProb, won)
+          : tgRecord.baselineLogLoss;
+      const marketLogLoss =
+        !isVoid && marketProb !== undefined
+          ? calculateBinaryLogLoss(marketProb, won)
+          : tgRecord.marketLogLoss;
+
+      // CLV real si capturamos la cuota de cierre en pre_match_snapshots; si no, mantener estimado si existía
+      const preSnap = preMatchSnapshots[tgRecord.matchId];
+      const closingOdds = preSnap?.closingPickOdds?.[tgRecord.pick];
+      const clvPct =
+        !isVoid &&
+        typeof tgRecord.odds === 'number' &&
+        tgRecord.odds > 1.01 &&
+        typeof closingOdds === 'number' &&
+        closingOdds > 1.01
+          ? Number((((tgRecord.odds / closingOdds) - 1) * 100).toFixed(2))
+          : tgRecord.clvPct;
 
       const formattedResult = formatActualResultDetail(
         tgRecord.pick,
@@ -219,61 +833,52 @@ async function runCloudCron() {
         tgRecord.matchName
       );
 
-      // Calibración supervisada ESTRICTA: usa exclusivamente la instantánea original pre-partido
-      // (usedFactors + predictionSnapshot) antes de que el evaluador general procese el partido.
+      // Si este partido no pasó por pre_match_snapshots pero tiene instantánea pre-partido en Telegram,
+      // entrenar SOLO al Challenger en sombra (nunca modificar Champion sin compuerta de promoción).
       const snap = tgRecord.predictionSnapshot;
-      if (
-        !isVoid &&
-        userData &&
-        tgRecord.usedFactors &&
-        snap &&
-        !calibratedMatchIds.has(tgRecord.matchId)
-      ) {
+      if (!isVoid && tgRecord.usedFactors && snap && !shadowTrainedMatchIds.has(tgRecord.matchId)) {
         const actualOutcome: '1' | 'X' | '2' =
           homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
-        const { updatedWeights } = calibrateWeights(
-          userData.weights || weights,
-          tgRecord.usedFactors,
-          {
-            actualOutcome,
-            homeGoals,
-            awayGoals,
-            actualCorners,
-            actualCards,
-            predictedHomeProb: snap.homeProb,
-            predictedDrawProb: snap.drawProb,
-            predictedAwayProb: snap.awayProb,
-            expectedHomeGoals: snap.expectedHomeGoals,
-            expectedAwayGoals: snap.expectedAwayGoals,
-            predictedOver25Prob: snap.over25Prob,
-            predictedBttsProb: snap.bttsProb,
-            expectedCorners: snap.expectedCorners,
-            expectedCards: snap.expectedCards,
-          }
-        );
-        userData.weights = updatedWeights;
-        calibratedMatchIds.add(tgRecord.matchId);
-        telegramSnapshotMatchIds.add(tgRecord.matchId);
-        userDataUpdatedByTg = true;
+        const { updatedWeights: nextCand } = calibrateWeights(candidateWeights, tgRecord.usedFactors, {
+          actualOutcome,
+          homeGoals,
+          awayGoals,
+          actualCorners,
+          actualCards,
+          predictedHomeProb: snap.homeProb,
+          predictedDrawProb: snap.drawProb,
+          predictedAwayProb: snap.awayProb,
+          expectedHomeGoals: snap.expectedHomeGoals,
+          expectedAwayGoals: snap.expectedAwayGoals,
+          predictedOver25Prob: snap.over25Prob,
+          predictedBttsProb: snap.bttsProb,
+          expectedCorners: snap.expectedCorners,
+          expectedCards: snap.expectedCards,
+        });
+        candidateWeights = nextCand;
+        shadowTrainedMatchIds.add(tgRecord.matchId);
+        userDataChanged = true;
       }
 
       tgChanged = true;
       return {
         ...tgRecord,
         marketCategory: resolvedCategory,
-        modelVersion: tgRecord.modelVersion || weights.version || 'v2.6',
+        modelVersion: tgRecord.modelVersion || championWeights.version || DEFAULT_MODEL_WEIGHTS.version,
         status: newStatus,
         actualResult: formattedResult,
         profitOrLoss: newProfit,
         ...(brierScore !== undefined ? { brierScore } : {}),
         ...(baselineBrierScore !== undefined ? { baselineBrierScore } : {}),
+        ...(marketBrierScore !== undefined ? { marketBrierScore } : {}),
+        ...(logLoss !== undefined ? { logLoss } : {}),
+        ...(baselineLogLoss !== undefined ? { baselineLogLoss } : {}),
+        ...(marketLogLoss !== undefined ? { marketLogLoss } : {}),
+        ...(closingOdds !== undefined ? { closingOdds } : {}),
+        ...(clvPct !== undefined ? { clvPct } : {}),
         resolvedAt: new Date().toISOString(),
       };
     });
-
-    if (userDataUpdatedByTg && userData) {
-      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
-    }
 
     if (tgChanged) {
       await redis.set(TELEGRAM_HISTORY_KEY, JSON.stringify(updatedTgHistory));
@@ -281,57 +886,59 @@ async function runCloudCron() {
       await redis.set(TELEGRAM_METRICS_KEY, JSON.stringify(benchmark));
       const o = benchmark.overall;
       console.log(
-        `[Cloud Cron] Métricas Telegram (${o.count} resueltos): Acierto=${o.hitRatePct}% | ROI=${o.roiPct}% | Brier=${o.avgBrierScore ?? 'N/A'} | BaseBrier=${o.avgBaselineBrierScore ?? 'N/A'} | Delta=${o.brierDeltaVsBaseline ?? 'N/A'}`
+        `[Cloud Cron] Métricas Telegram (${o.count} resueltos): Acierto=${o.hitRatePct}% | ROI=${o.roiPct}% | Brier=${o.avgBrierScore ?? 'N/A'} (vsBase=${o.brierDeltaVsBaseline ?? 'N/A'}, vsMkt=${o.brierDeltaVsMarket ?? 'N/A'}) | LogLoss=${o.avgLogLoss ?? 'N/A'} | CLV=${o.avgClvPct ?? 'N/A'}%`
       );
     } else {
       console.log('[Cloud Cron] No hubo cambios en el historial de Telegram pendiente.');
     }
   }
 
-  // 4.5 EVALUAR TERMINADOS GENERALES (Sin recalibrar partidos que ya tienen instantánea de Telegram)
-  if (userData) {
-    console.log('[Cloud Cron] Evaluando partidos finalizados y actualizando historial...');
-    const previousRecords = userData.records || [];
-    const currentWeights = userData.weights || activeProfile.weights || DEFAULT_MODEL_WEIGHTS;
+  // 4.5 EVALUAR TERMINADOS PARA HISTORIAL DE LA APP (Solo registro visual; NO calibra pesos post-partido)
+  const previousRecords = userData.records || [];
+  const autoEval = evaluateFinishedMatchesAutomatically(
+    enrichedMatches,
+    previousRecords,
+    championWeights,
+    bankroll,
+    activeProfile
+  );
 
-    const autoEval = evaluateFinishedMatchesAutomatically(
-      enrichedMatches,
-      previousRecords,
-      currentWeights,
-      bankroll,
-      activeProfile,
-      telegramSnapshotMatchIds
+  if (autoEval.newEvaluations.length > 0) {
+    console.log(
+      `[Cloud Cron] Se registraron ${autoEval.newEvaluations.length} partidos terminados en historial.`
     );
+    userData.records = [...autoEval.newEvaluations, ...previousRecords];
+    userDataChanged = true;
+  }
 
-    if (autoEval.newEvaluations.length > 0 || autoEval.newVersionRecord) {
-      console.log(`[Cloud Cron] Se evaluaron ${autoEval.newEvaluations.length} partidos nuevos. Guardando en Upstash...`);
+  if (userDataChanged) {
+    userData.weights = championWeights;
+    userData.candidateWeights = candidateWeights;
+    userData.challengerValidation = validationState;
+    await redis.set(USER_DATA_KEY, JSON.stringify(userData));
+  }
 
-      userData.records = [...autoEval.newEvaluations, ...previousRecords];
-      userData.weights = autoEval.updatedWeights;
-
-      if (autoEval.newVersionRecord) {
-        userData.versions = [autoEval.newVersionRecord, ...(userData.versions || [])];
-      }
-      if (autoEval.newAuditLogs.length > 0) {
-        userData.auditLog = [...autoEval.newAuditLogs, ...(userData.auditLog || [])];
-      }
-
-      await redis.set(USER_DATA_KEY, JSON.stringify(userData));
-    } else {
-      console.log('[Cloud Cron] No hay partidos nuevos terminados para evaluar.');
-    }
+  // Si hubo promoción de pesos en este ciclo, re-enriquecer antes de elegir los picks de Telegram
+  if (championPromoted) {
+    enrichedMatches = enrichMatchesWithEngine(
+      rawMatches,
+      championWeights,
+      bankroll,
+      activeProfile.top5Count || 5,
+      activeProfile
+    );
   }
 
   // 5. Enviar a Telegram
-  const activeWeights = userData?.weights || weights;
   const sendResult = await sendTop2UpcomingToTelegram({
     matches: enrichedMatches,
     activeProfile,
     bankroll,
-    config: { ...config, weights: activeWeights },
+    config: { ...config, weights: championWeights },
     slotLabel,
     historicalRecords: userData?.records || [],
     telegramHistory: updatedTgHistory,
+    candidateWeights,
   });
 
   if (!sendResult.ok) {
@@ -344,11 +951,12 @@ async function runCloudCron() {
   // 6. Guardar los NUEVOS picks enviados en la llave de Upstash
   if (sendResult.sentCount > 0 && sendResult.picksSent.length > 0) {
     try {
-      const currentHistory = updatedTgHistory.length > 0
-        ? updatedTgHistory
-        : (await redis.get<any[]>(TELEGRAM_HISTORY_KEY)) || [];
+      const currentHistory =
+        updatedTgHistory.length > 0
+          ? updatedTgHistory
+          : (await redis.get<any[]>(TELEGRAM_HISTORY_KEY)) || [];
 
-      const newRecords = sendResult.picksSent.map(pick => ({
+      const newRecords = sendResult.picksSent.map((pick) => ({
         id: `tg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         matchId: pick.matchId,
         pick: pick.pick,
@@ -359,7 +967,10 @@ async function runCloudCron() {
         marketCategory: pick.marketCategory,
         modelProb: pick.modelProb,
         ...(pick.baselineProb !== undefined ? { baselineProb: pick.baselineProb } : {}),
+        ...(pick.candidateProb !== undefined ? { candidateProb: pick.candidateProb } : {}),
         impliedProb: pick.impliedProb,
+        ...(pick.marketFairProb !== undefined ? { marketFairProb: pick.marketFairProb } : {}),
+        ...(pick.clvEstimatedPct !== undefined ? { clvEstimatedPct: pick.clvEstimatedPct } : {}),
         modelVersion: pick.modelVersion,
         leagueName: pick.leagueName,
         bookmaker: pick.bookmaker,
@@ -368,6 +979,7 @@ async function runCloudCron() {
         usedFactors: pick.usedFactors,
         weightsSnapshot: pick.weightsSnapshot,
         predictionSnapshot: pick.predictionSnapshot,
+        ...(pick.dataAvailability ? { dataAvailability: pick.dataAvailability } : {}),
         sentAt: new Date().toISOString(),
         status: 'pendiente',
       }));

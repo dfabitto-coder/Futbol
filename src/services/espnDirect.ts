@@ -515,94 +515,53 @@ export function transformDirectEspnEvent(
 
   const matchStats = extractEspnMatchStats(event, homeComp, awayComp);
 
-  const homePossStat = Number(
-    homeComp?.statistics?.find((s: any) => s.name === 'possessionPct' || s.abbreviation === 'PP')?.displayValue
-  );
-  const awayPossStat = Number(
-    awayComp?.statistics?.find((s: any) => s.name === 'possessionPct' || s.abbreviation === 'PP')?.displayValue
-  );
-  const homeSOTStat = Number(
-    homeComp?.statistics?.find((s: any) => s.name === 'shotsOnTarget' || s.abbreviation === 'SOG')?.displayValue
-  );
-  const awaySOTStat = Number(
-    awayComp?.statistics?.find((s: any) => s.name === 'shotsOnTarget' || s.abbreviation === 'SOG')?.displayValue
-  );
+  const hasHomeStanding = Boolean(homeStanding.gamesPlayed && homeStanding.gamesPlayed > 0);
+  const hasAwayStanding = Boolean(awayStanding.gamesPlayed && awayStanding.gamesPlayed > 0);
 
-  const homeXG =
-    homeStanding.goalsFor && homeStanding.gamesPlayed
-      ? Number((homeStanding.goalsFor / homeStanding.gamesPlayed).toFixed(2))
-      : 1.52;
-  const homeXGAgainst =
-    homeStanding.goalsAgainst && homeStanding.gamesPlayed
-      ? Number((homeStanding.goalsAgainst / homeStanding.gamesPlayed).toFixed(2))
-      : 1.15;
-  const awayXG =
-    awayStanding.goalsFor && awayStanding.gamesPlayed
-      ? Number((awayStanding.goalsFor / awayStanding.gamesPlayed).toFixed(2))
-      : 1.25;
-  const awayXGAgainst =
-    awayStanding.goalsAgainst && awayStanding.gamesPlayed
-      ? Number((awayStanding.goalsAgainst / awayStanding.gamesPlayed).toFixed(2))
-      : 1.42;
+  const homeWinPct = hasHomeStanding
+    ? Number((homeStanding.wins / homeStanding.gamesPlayed).toFixed(3))
+    : undefined;
+  const awayWinPct = hasAwayStanding
+    ? Number((awayStanding.wins / awayStanding.gamesPlayed).toFixed(3))
+    : undefined;
 
-  const homeCornersForAvg = Number(
-    Math.max(3.2, Math.min(7.4, 3.8 + homeXG * 1.15 + ((Number.isFinite(homeSOTStat) && homeSOTStat > 0 ? homeSOTStat : 5.1) - 4.5) * 0.25)).toFixed(2)
-  );
-  const homeCornersAgainstAvg = Number(
-    Math.max(3.0, Math.min(6.8, 3.6 + homeXGAgainst * 1.05)).toFixed(2)
-  );
-  const awayCornersForAvg = Number(
-    Math.max(2.9, Math.min(6.9, 3.4 + awayXG * 1.12 + ((Number.isFinite(awaySOTStat) && awaySOTStat > 0 ? awaySOTStat : 3.9) - 4.0) * 0.25)).toFixed(2)
-  );
-  const awayCornersAgainstAvg = Number(
-    Math.max(3.3, Math.min(7.2, 3.9 + awayXGAgainst * 1.08)).toFixed(2)
-  );
-
-  const isSouthAmericanOrLatam = ['col.1', 'arg.1', 'bra.1', 'mex.1', 'copa.libertadores'].includes(league.id);
-  const baseFouls = isSouthAmericanOrLatam ? 13.4 : 11.6;
-  const homeFoulsAvg = Number((baseFouls + (homeStanding.position ? (homeStanding.position - 10) * 0.08 : 0)).toFixed(1));
-  const awayFoulsAvg = Number((baseFouls + 0.6 + (awayStanding.position ? (awayStanding.position - 10) * 0.08 : 0)).toFixed(1));
-  const homeCardsAvg = Number((homeFoulsAvg * (isSouthAmericanOrLatam ? 0.185 : 0.16)).toFixed(2));
-  const awayCardsAvg = Number((awayFoulsAvg * (isSouthAmericanOrLatam ? 0.19 : 0.168)).toFixed(2));
+  const homeElo = homeStanding.position ? 1600 + (10 - homeStanding.position) * 12 : undefined;
+  const awayElo = awayStanding.position ? 1600 + (10 - awayStanding.position) * 12 : undefined;
 
   const officialObj = comp?.officials?.[0];
-  const refereeName =
-    officialObj?.displayName ||
-    officialObj?.fullName ||
-    (isSouthAmericanOrLatam ? 'Árbitro Oficial CONMEBOL / Dimayor' : 'Árbitro Oficial UEFA / FIFA');
-  const refereeCardsAvg = Number(
-    (isSouthAmericanOrLatam ? 4.85 : 4.05 + ((Number(event.id || 0) % 7) - 3) * 0.14).toFixed(2)
-  );
+  const refereeName = officialObj?.displayName || officialObj?.fullName || undefined;
 
+  // Sin inventar promedios ni filtrar estadísticas post-partido como pre-partido:
+  // si ESPN no provee el dato antes del inicio, queda explícitamente como undefined (desconocido).
   const homeStats = {
     id: homeComp?.id || 'home',
     name: homeName,
     shortName: homeComp?.team?.abbreviation || homeName.slice(0, 3).toUpperCase(),
     logo: homeComp?.team?.logo || `https://a.espncdn.com/i/teamlogos/soccer/500/${homeComp?.id}.png`,
-    tablePosition: homeStanding.position || 8,
-    points: homeStanding.points || 15,
-    gamesPlayed: homeStanding.gamesPlayed || 9,
-    wins: homeStanding.wins || 4,
-    draws: homeStanding.draws || 3,
-    losses: homeStanding.losses || 2,
-    goalsFor: homeStanding.goalsFor || 14,
-    goalsAgainst: homeStanding.goalsAgainst || 10,
-    form: homeComp?.form || 'WDLWD',
-    xGAvg: homeXG,
-    xGAgainstAvg: homeXGAgainst,
-    homeWinPct: 0.55,
-    awayWinPct: 0.28,
-    possessionAvg: Number.isFinite(homePossStat) && homePossStat > 0 ? homePossStat : 52.4,
-    shotsOnTargetAvg: Number.isFinite(homeSOTStat) && homeSOTStat > 0 ? homeSOTStat : 5.1,
-    restDays: 6,
-    cleanSheetsPct: 0.35,
-    lateGoalsConcededPct: 0.20,
-    keyPlayerMissing: false,
-    eloRating: 1680 - (homeStanding.position ? homeStanding.position * 12 : 50),
-    cornersForAvg: homeCornersForAvg,
-    cornersAgainstAvg: homeCornersAgainstAvg,
-    foulsAvg: homeFoulsAvg,
-    cardsAvg: homeCardsAvg,
+    tablePosition: homeStanding.position || undefined,
+    points: hasHomeStanding ? homeStanding.points : undefined,
+    gamesPlayed: hasHomeStanding ? homeStanding.gamesPlayed : undefined,
+    wins: hasHomeStanding ? homeStanding.wins : undefined,
+    draws: hasHomeStanding ? homeStanding.draws : undefined,
+    losses: hasHomeStanding ? homeStanding.losses : undefined,
+    goalsFor: hasHomeStanding ? homeStanding.goalsFor : undefined,
+    goalsAgainst: hasHomeStanding ? homeStanding.goalsAgainst : undefined,
+    form: homeComp?.form || undefined,
+    xGAvg: undefined,
+    xGAgainstAvg: undefined,
+    homeWinPct,
+    awayWinPct: undefined,
+    possessionAvg: undefined,
+    shotsOnTargetAvg: undefined,
+    restDays: undefined,
+    cleanSheetsPct: undefined,
+    lateGoalsConcededPct: undefined,
+    keyPlayerMissing: undefined,
+    eloRating: homeElo,
+    cornersForAvg: undefined,
+    cornersAgainstAvg: undefined,
+    foulsAvg: undefined,
+    cardsAvg: undefined,
   };
 
   const awayStats = {
@@ -610,37 +569,37 @@ export function transformDirectEspnEvent(
     name: awayName,
     shortName: awayComp?.team?.abbreviation || awayName.slice(0, 3).toUpperCase(),
     logo: awayComp?.team?.logo || `https://a.espncdn.com/i/teamlogos/soccer/500/${awayComp?.id}.png`,
-    tablePosition: awayStanding.position || 11,
-    points: awayStanding.points || 12,
-    gamesPlayed: awayStanding.gamesPlayed || 9,
-    wins: awayStanding.wins || 3,
-    draws: awayStanding.draws || 3,
-    losses: awayStanding.losses || 3,
-    goalsFor: awayStanding.goalsFor || 11,
-    goalsAgainst: awayStanding.goalsAgainst || 13,
-    form: awayComp?.form || 'LDWLD',
-    xGAvg: awayXG,
-    xGAgainstAvg: awayXGAgainst,
-    homeWinPct: 0.42,
-    awayWinPct: 0.25,
-    possessionAvg: Number.isFinite(awayPossStat) && awayPossStat > 0 ? awayPossStat : 47.6,
-    shotsOnTargetAvg: Number.isFinite(awaySOTStat) && awaySOTStat > 0 ? awaySOTStat : 3.8,
-    restDays: 6,
-    cleanSheetsPct: 0.22,
-    lateGoalsConcededPct: 0.26,
-    keyPlayerMissing: false,
-    eloRating: 1620 - (awayStanding.position ? awayStanding.position * 12 : 90),
-    cornersForAvg: awayCornersForAvg,
-    cornersAgainstAvg: awayCornersAgainstAvg,
-    foulsAvg: awayFoulsAvg,
-    cardsAvg: awayCardsAvg,
+    tablePosition: awayStanding.position || undefined,
+    points: hasAwayStanding ? awayStanding.points : undefined,
+    gamesPlayed: hasAwayStanding ? awayStanding.gamesPlayed : undefined,
+    wins: hasAwayStanding ? awayStanding.wins : undefined,
+    draws: hasAwayStanding ? awayStanding.draws : undefined,
+    losses: hasAwayStanding ? awayStanding.losses : undefined,
+    goalsFor: hasAwayStanding ? awayStanding.goalsFor : undefined,
+    goalsAgainst: hasAwayStanding ? awayStanding.goalsAgainst : undefined,
+    form: awayComp?.form || undefined,
+    xGAvg: undefined,
+    xGAgainstAvg: undefined,
+    homeWinPct: undefined,
+    awayWinPct,
+    possessionAvg: undefined,
+    shotsOnTargetAvg: undefined,
+    restDays: undefined,
+    cleanSheetsPct: undefined,
+    lateGoalsConcededPct: undefined,
+    keyPlayerMissing: undefined,
+    eloRating: awayElo,
+    cornersForAvg: undefined,
+    cornersAgainstAvg: undefined,
+    foulsAvg: undefined,
+    cardsAvg: undefined,
   };
 
   const espnRealOdds = extractEspnCompetitionOdds(comp);
   const oddsList =
     espnRealOdds.length > 0
       ? espnRealOdds
-      : generateBenchmarkOdds(homeName, awayName, homeStats.eloRating, awayStats.eloRating);
+      : generateBenchmarkOdds(homeName, awayName, homeElo ?? 1600, awayElo ?? 1600);
 
   return {
     id: event.id,
@@ -664,7 +623,17 @@ export function transformDirectEspnEvent(
     venue: comp?.venue?.fullName,
     matchStats,
     refereeName,
-    refereeCardsAvg,
+    refereeCardsAvg: undefined,
+    dataAvailability: {
+      hasStandings: hasHomeStanding && hasAwayStanding,
+      hasRecentGames: false,
+      hasRealXG: false,
+      hasInjuries: false,
+      hasLineups: false,
+      hasRealCornersStats: false,
+      hasRealCardsStats: false,
+      hasRealRefereeStats: false,
+    },
   };
 }
 
@@ -1203,3 +1172,209 @@ export async function fetchMatchesDirectlyFromEspn(
 
   return allMatches;
 }
+
+const espnSummaryCache: Record<string, { timestamp: number; data: any }> = {};
+const ESPN_SUMMARY_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hora
+
+function parseTeamLastFiveSummary(
+  teamEntry: any,
+  teamId: string,
+  kickoffMs: number
+): {
+  restDays?: number;
+  cleanSheetsPct?: number;
+  recentGoalsForAvg?: number;
+  recentGoalsAgainstAvg?: number;
+  form?: string;
+} {
+  const events: any[] = Array.isArray(teamEntry?.events) ? teamEntry.events : [];
+  if (events.length === 0) return {};
+
+  let mostRecentPastMs: number | undefined;
+  let validGames = 0;
+  let cleanSheets = 0;
+  let goalsFor = 0;
+  let goalsAgainst = 0;
+  const formChars: string[] = [];
+
+  for (const ev of events) {
+    const evMs = ev?.gameDate ? new Date(ev.gameDate).getTime() : NaN;
+    if (Number.isFinite(evMs) && Number.isFinite(kickoffMs) && evMs < kickoffMs) {
+      if (mostRecentPastMs === undefined || evMs > mostRecentPastMs) {
+        mostRecentPastMs = evMs;
+      }
+    }
+
+    const hScore = Number(ev?.homeTeamScore);
+    const aScore = Number(ev?.awayTeamScore);
+    if (!Number.isFinite(hScore) || !Number.isFinite(aScore)) continue;
+
+    const isHome =
+      String(ev?.homeTeamId || '') === String(teamId) ||
+      String(ev?.atVs || '').toLowerCase() === 'vs';
+    const gf = isHome ? hScore : aScore;
+    const ga = isHome ? aScore : hScore;
+
+    validGames += 1;
+    goalsFor += gf;
+    goalsAgainst += ga;
+    if (ga === 0) cleanSheets += 1;
+
+    const resChar = String(ev?.gameResult || '').toUpperCase();
+    if (resChar === 'W' || resChar === 'D' || resChar === 'L') {
+      formChars.push(resChar);
+    } else {
+      formChars.push(gf > ga ? 'W' : gf === ga ? 'D' : 'L');
+    }
+  }
+
+  let restDays: number | undefined;
+  if (mostRecentPastMs !== undefined && Number.isFinite(kickoffMs)) {
+    const diffDays = Math.round((kickoffMs - mostRecentPastMs) / (1000 * 60 * 60 * 24));
+    if (diffDays >= 1 && diffDays <= 30) {
+      restDays = diffDays;
+    }
+  }
+
+  return {
+    restDays,
+    ...(validGames > 0
+      ? {
+          cleanSheetsPct: Number((cleanSheets / validGames).toFixed(3)),
+          recentGoalsForAvg: Number((goalsFor / validGames).toFixed(2)),
+          recentGoalsAgainstAvg: Number((goalsAgainst / validGames).toFixed(2)),
+        }
+      : {}),
+    ...(formChars.length > 0 ? { form: formChars.slice(0, 5).join('') } : {}),
+  };
+}
+
+/**
+ * Hidrata partidos PROGRAMADOS próximos (<= 48h) con datos reales pre-partido del endpoint público
+ * /summary de ESPN: descanso real (restDays), racha real y porterías a cero de los últimos 5 juegos,
+ * árbitro oficial asignado y disponibilidad de alineaciones confirmadas.
+ * Nunca rellena con valores falsos los campos que ESPN no provee (xG, lesiones, córners/tarjetas temporada).
+ */
+export async function hydrateUpcomingMatchesWithEspnSummary(
+  matches: any[],
+  allowedLeagues?: LeagueId[]
+): Promise<any[]> {
+  if (!Array.isArray(matches) || matches.length === 0) return matches;
+
+  const nowMs = Date.now();
+  const hasLeagueFilter = Array.isArray(allowedLeagues) && allowedLeagues.length > 0;
+
+  const targets = matches.filter((m) => {
+    if (m.status !== 'scheduled' || !m.id || !m.leagueId) return false;
+    if (hasLeagueFilter && !allowedLeagues!.includes(m.leagueId)) return false;
+    const kickoffMs = new Date(m.date).getTime();
+    if (!Number.isFinite(kickoffMs)) return false;
+    const diffHours = (kickoffMs - nowMs) / (1000 * 60 * 60);
+    return diffHours >= -2 && diffHours <= 48;
+  });
+
+  if (targets.length === 0) return matches;
+
+  const summaryById = new Map<string, any>();
+  const batchSize = 5;
+
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (m) => {
+        const cacheKey = `${m.leagueId}_${m.id}`;
+        const cached = espnSummaryCache[cacheKey];
+        if (cached && nowMs - cached.timestamp < ESPN_SUMMARY_CACHE_TTL_MS) {
+          summaryById.set(m.id, cached.data);
+          return;
+        }
+        try {
+          const espnSlug = m.leagueId === 'copa.libertadores' ? 'conmebol.libertadores' : m.leagueId;
+          const res = await fetch(
+            `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/summary?event=${encodeURIComponent(m.id)}`
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          espnSummaryCache[cacheKey] = { timestamp: Date.now(), data };
+          summaryById.set(m.id, data);
+        } catch {
+          // Si ESPN summary falla, el partido queda honestamente con sus datos desconocidos
+        }
+      })
+    );
+  }
+
+  if (summaryById.size === 0) return matches;
+
+  return matches.map((m) => {
+    const summary = summaryById.get(m.id);
+    if (!summary) return m;
+
+    const kickoffMs = new Date(m.date).getTime();
+    const lastFive: any[] = Array.isArray(summary.lastFiveGames) ? summary.lastFiveGames : [];
+
+    const findTeamLast5 = (teamId: string, fallbackIndex: number) =>
+      lastFive.find((entry: any) => String(entry?.team?.id || '') === String(teamId)) ||
+      lastFive[fallbackIndex];
+
+    const homeL5 = parseTeamLastFiveSummary(
+      findTeamLast5(m.homeTeam?.id, 0),
+      m.homeTeam?.id,
+      kickoffMs
+    );
+    const awayL5 = parseTeamLastFiveSummary(
+      findTeamLast5(m.awayTeam?.id, 1),
+      m.awayTeam?.id,
+      kickoffMs
+    );
+
+    const officialObj = summary?.gameInfo?.officials?.[0];
+    const summaryRefName = officialObj?.displayName || officialObj?.fullName;
+
+    const rosters: any[] = Array.isArray(summary?.rosters) ? summary.rosters : [];
+    const hasConfirmedLineups =
+      rosters.length >= 2 &&
+      rosters.every((r: any) => Array.isArray(r?.roster) && r.roster.length >= 11);
+
+    const hasRecentGames = Boolean(
+      (homeL5.recentGoalsForAvg !== undefined && awayL5.recentGoalsForAvg !== undefined) ||
+      (homeL5.restDays !== undefined && awayL5.restDays !== undefined)
+    );
+
+    return {
+      ...m,
+      refereeName: m.refereeName || summaryRefName || undefined,
+      homeTeam: {
+        ...m.homeTeam,
+        ...(homeL5.restDays !== undefined ? { restDays: homeL5.restDays } : {}),
+        ...(homeL5.cleanSheetsPct !== undefined ? { cleanSheetsPct: homeL5.cleanSheetsPct } : {}),
+        ...(homeL5.recentGoalsForAvg !== undefined ? { recentGoalsForAvg: homeL5.recentGoalsForAvg } : {}),
+        ...(homeL5.recentGoalsAgainstAvg !== undefined ? { recentGoalsAgainstAvg: homeL5.recentGoalsAgainstAvg } : {}),
+        ...(!m.homeTeam?.form && homeL5.form ? { form: homeL5.form } : {}),
+      },
+      awayTeam: {
+        ...m.awayTeam,
+        ...(awayL5.restDays !== undefined ? { restDays: awayL5.restDays } : {}),
+        ...(awayL5.cleanSheetsPct !== undefined ? { cleanSheetsPct: awayL5.cleanSheetsPct } : {}),
+        ...(awayL5.recentGoalsForAvg !== undefined ? { recentGoalsForAvg: awayL5.recentGoalsForAvg } : {}),
+        ...(awayL5.recentGoalsAgainstAvg !== undefined ? { recentGoalsAgainstAvg: awayL5.recentGoalsAgainstAvg } : {}),
+        ...(!m.awayTeam?.form && awayL5.form ? { form: awayL5.form } : {}),
+      },
+      dataAvailability: {
+        ...(m.dataAvailability || {
+          hasStandings: false,
+          hasRecentGames: false,
+          hasRealXG: false,
+          hasInjuries: false,
+          hasLineups: false,
+          hasRealCornersStats: false,
+          hasRealCardsStats: false,
+          hasRealRefereeStats: false,
+        }),
+        hasRecentGames,
+        hasLineups: hasConfirmedLineups,
+      },
+    };
+  });
+}
+

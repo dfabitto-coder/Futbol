@@ -21,7 +21,6 @@ import {
 import {
   calculateBrierScore,
   calculateLogLoss,
-  calibrateWeights,
   CURRENT_MODEL_VERSION,
   DEFAULT_MODEL_WEIGHTS,
   runModelInference,
@@ -738,16 +737,21 @@ export function enrichMatchesWithEngine(
       under35CardsProb: inference.under35CardsProb,
       cornersModel: inference.cornersModel,
       cardsModel: inference.cardsModel,
-      fatigueImpactText: (m.homeTeam?.restDays && m.homeTeam.restDays <= 3)
-        ? `Fatiga intersemanal local (${m.homeTeam.restDays}d descanso)`
-        : (m.awayTeam?.restDays && m.awayTeam.restDays <= 3)
-        ? `Fatiga intersemanal visitante (${m.awayTeam.restDays}d descanso)`
-        : `Descanso equilibrado (${m.homeTeam?.restDays ?? 6}d vs ${m.awayTeam?.restDays ?? 6}d)`,
+      fatigueImpactText:
+        m.homeTeam?.restDays !== undefined && m.homeTeam.restDays <= 3
+          ? `Fatiga intersemanal local (${m.homeTeam.restDays}d descanso)`
+          : m.awayTeam?.restDays !== undefined && m.awayTeam.restDays <= 3
+          ? `Fatiga intersemanal visitante (${m.awayTeam.restDays}d descanso)`
+          : m.homeTeam?.restDays !== undefined && m.awayTeam?.restDays !== undefined
+          ? `Descanso equilibrado (${m.homeTeam.restDays}d vs ${m.awayTeam.restDays}d)`
+          : 'Descanso no disponible en ESPN',
       keyAbsenceImpactText: m.homeTeam?.keyPlayerMissing
         ? `Baja sensible titular en ${m.homeTeam.name}`
         : m.awayTeam?.keyPlayerMissing
         ? `Baja sensible titular en ${m.awayTeam.name}`
-        : 'Plantillas principales completas',
+        : m.dataAvailability?.hasLineups
+        ? 'Alineaciones confirmadas en ESPN (sin feed de lesiones)'
+        : 'Lesiones/alineaciones no disponibles en ESPN',
     };
 
     const signalsResult = evaluateAllSignals(
@@ -1012,63 +1016,17 @@ export function evaluateFinishedMatchesAutomatically(
     newEvaluations.push(evalRecord);
     existingIds.add(m.id);
 
-    // Dynamic gradient calibration step for Dixon-Coles goal & outcome markets (only if not already calibrated from pre-match Telegram snapshot):
-    if (!skipCalibrationMatchIds?.has(m.id)) {
-      const { updatedWeights: wStep, deltas } = calibrateWeights(
-        runningWeights,
-        m.prediction.factors,
-        {
-          actualOutcome,
-          homeGoals,
-          awayGoals,
-          actualCorners: realCorners,
-          actualCards: realCards,
-          predictedHomeProb: m.prediction.homeProb,
-          predictedDrawProb: m.prediction.drawProb,
-          predictedAwayProb: m.prediction.awayProb,
-          expectedHomeGoals: m.prediction.expectedHomeGoals,
-          expectedAwayGoals: m.prediction.expectedAwayGoals,
-          predictedOver25Prob: m.prediction.over25Prob,
-          predictedBttsProb: m.prediction.bttsProb,
-          expectedCorners: m.prediction.expectedCorners,
-          expectedCards: m.prediction.expectedCards,
-        }
-      );
-      runningWeights = wStep;
-      allDeltas = { ...allDeltas, ...deltas };
-    }
-  }
-
-  const didCalibrateAny =
-    runningWeights.calibrationIterations !== currentWeights.calibrationIterations;
-
-  // Version record for this batch (solo si hubo calibración real en este lote)
-  const newVersionRecord: ModelVersionRecord | undefined = didCalibrateAny
-    ? {
-        version: runningWeights.version || `v2.6.${runningWeights.calibrationIterations}`,
-        timestamp: new Date().toISOString(),
-        trigger: 'AUTO_EVALUATION',
-        evaluatedMatchesCount: finishedMatches.length,
-        reason: `Auto-calibración tras finalización de ${finishedMatches.length} partidos oficiales de ESPN`,
-        deltas: allDeltas,
-      }
-    : undefined;
-
-  if (didCalibrateAny) {
-    auditLogs.push({
-      id: `audit_auto_${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      actor: 'SISTEMA_APRENDIZAJE',
-      action: 'AUTO_EVALUACION_PARTIDOS',
-      detail: `Se evaluaron automáticamente ${finishedMatches.length} partidos terminados con modelo ${currentWeights.version}.`,
-      impact: `Pesos ajustados via gradiente. Iteración ${runningWeights.calibrationIterations}.`,
-    });
+    // IMPORTANTE: No se calibran pesos aquí porque estos partidos terminados se reconstruyeron
+    // con estadísticas/tablas post-partido (lookahead leakage). La calibración ocurre
+    // únicamente sobre instantáneas pre-partido guardadas antes del pitazo inicial.
+    void skipCalibrationMatchIds;
+    void allDeltas;
   }
 
   return {
     newEvaluations,
     updatedWeights: runningWeights,
-    newVersionRecord,
+    newVersionRecord: undefined,
     newAuditLogs: auditLogs,
   };
 }

@@ -193,6 +193,16 @@ export function doesSignalPassGlobalFilters(
 ): boolean {
   if (!signal) return false;
 
+  // 0. Bloqueo estricto si no existe cuota real válida
+  if (
+    !Number.isFinite(signal.bestOdds) ||
+    signal.bestOdds <= 1.01 ||
+    !signal.bookmaker ||
+    signal.bookmaker.trim() === ''
+  ) {
+    return false;
+  }
+
   const homeProb = match.prediction?.homeProb ?? 0;
   const awayProb = match.prediction?.awayProb ?? 0;
 

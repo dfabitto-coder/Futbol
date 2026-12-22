@@ -946,6 +946,9 @@ export function evaluateFinishedMatchesAutomatically(
     if (!sig || !doesSignalPassGlobalFilters(sig, m, activeProfile)) {
       continue;
     }
+    if (!Number.isFinite(sig.bestOdds) || sig.bestOdds <= 1.01) {
+      continue;
+    }
 
     const pick = sig.pick;
     const realCorners = m.matchStats?.totalCorners;
@@ -964,8 +967,8 @@ export function evaluateFinishedMatchesAutomatically(
     const isVoid = evalOutcome.isVoid;
     const marketCategory = evalOutcome.marketCategory;
 
-    const stake = sig?.recommendedStake || (bankroll.totalBankroll * 0.01);
-    const odds = sig?.bestOdds || 1.95;
+    const stake = sig.recommendedStake || (bankroll.totalBankroll * 0.01);
+    const odds = sig.bestOdds;
     const isCOP = (bankroll.currency || 'COP').toUpperCase() === 'COP';
     const rawProfit = isVoid ? 0 : won ? stake * (odds - 1) : -stake;
     const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));

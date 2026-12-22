@@ -468,7 +468,7 @@ function extractEspnCompetitionOdds(comp: any): any[] {
     const openingAway = americanToDecimalOdds(odd.moneyline?.away?.open?.odds);
 
     parsed.push({
-      bookmaker: odd.provider?.displayName || odd.provider?.name || 'DraftKings',
+      bookmaker: odd.provider?.displayName || odd.provider?.name || 'ESPN',
       home,
       draw,
       away,
@@ -596,10 +596,7 @@ export function transformDirectEspnEvent(
   };
 
   const espnRealOdds = extractEspnCompetitionOdds(comp);
-  const oddsList =
-    espnRealOdds.length > 0
-      ? espnRealOdds
-      : generateBenchmarkOdds(homeName, awayName, homeElo ?? 1600, awayElo ?? 1600);
+  const oddsList = espnRealOdds.length > 0 ? espnRealOdds : [];
 
   return {
     id: event.id,
@@ -853,21 +850,27 @@ export function extractBookmakerOddsFromEvent(matched: any): any[] {
     );
 
     const totalOutcomes = totals?.outcomes || [];
-    const oOutcome =
-      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over' && Number(o.point) === 2.5) ||
-      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over');
-    const uOutcome =
-      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under' && Number(o.point) === 2.5) ||
-      totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under');
+    const oOutcome = totalOutcomes.find(
+      (o: any) => String(o.name || '').toLowerCase() === 'over' && Number(o.point) === 2.5
+    );
+    const uOutcome = totalOutcomes.find(
+      (o: any) => String(o.name || '').toLowerCase() === 'under' && Number(o.point) === 2.5
+    );
 
-    if (hOutcome && aOutcome && Number(hOutcome.price) > 1.0 && Number(aOutcome.price) > 1.0) {
+    const homePrice = hOutcome && Number(hOutcome.price) > 1.01 ? Number(hOutcome.price) : undefined;
+    const drawPrice = dOutcome && Number(dOutcome.price) > 1.01 ? Number(dOutcome.price) : undefined;
+    const awayPrice = aOutcome && Number(aOutcome.price) > 1.01 ? Number(aOutcome.price) : undefined;
+    const over25Price = oOutcome && Number(oOutcome.price) > 1.01 ? Number(oOutcome.price) : undefined;
+    const under25Price = uOutcome && Number(uOutcome.price) > 1.01 ? Number(uOutcome.price) : undefined;
+
+    const hasFull1X2 = homePrice !== undefined && drawPrice !== undefined && awayPrice !== undefined;
+    const hasFullOU25 = over25Price !== undefined && under25Price !== undefined;
+
+    if (hasFull1X2 || hasFullOU25) {
       oddsList.push({
         bookmaker: bm.title || bm.key || 'Bookmaker',
-        home: Number(hOutcome.price),
-        draw: dOutcome && Number(dOutcome.price) > 1.0 ? Number(dOutcome.price) : 3.4,
-        away: Number(aOutcome.price),
-        over25: oOutcome && Number(oOutcome.price) > 1.0 ? Number(oOutcome.price) : 1.9,
-        under25: uOutcome && Number(uOutcome.price) > 1.0 ? Number(uOutcome.price) : 1.9,
+        ...(hasFull1X2 ? { home: homePrice, draw: drawPrice, away: awayPrice } : {}),
+        ...(hasFullOU25 ? { over25: over25Price, under25: under25Price } : {}),
         lastUpdated: bm.last_update || new Date().toISOString(),
         isLiveOddsApi: true,
       });

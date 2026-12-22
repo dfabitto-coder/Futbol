@@ -279,9 +279,15 @@ export function selectTopUpcomingValuePicks(
       continue;
     }
 
+    // Sin cuota real válida no se recomienda ninguna apuesta
+    if (!m.marketAnalysis?.oddsAvailable || !Array.isArray(m.odds) || m.odds.length === 0) {
+      continue;
+    }
+
     const validSignals = getFilteredMatchSignals(m, activeProfile);
     for (const sig of validSignals) {
       if (!isCoreMarketForTopValor(sig.pick)) continue;
+      if (!Number.isFinite(sig.bestOdds) || sig.bestOdds <= 1.01) continue;
       allCandidates.push({ match: m, signal: sig });
     }
   }

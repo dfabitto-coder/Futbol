@@ -144,6 +144,7 @@ function buildSnapshotFromInference(
 
 function extractPickOddsMap(match: Match): Record<string, number> {
   const oddsMap: Record<string, number> = {};
+  if (!match.marketAnalysis?.oddsAvailable) return oddsMap;
   for (const sig of match.prediction?.allSignals || []) {
     if (sig?.pick && typeof sig.bestOdds === 'number' && sig.bestOdds > 1.01) {
       oddsMap[sig.pick] = sig.bestOdds;
@@ -774,9 +775,11 @@ async function runCloudCron() {
         actualCards
       );
 
-      const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
+      const hasRealOdds = typeof tgRecord.odds === 'number' && Number.isFinite(tgRecord.odds) && tgRecord.odds > 1.01;
+      const newStatus = isVoid || !hasRealOdds ? 'anulado' : won ? 'ganado' : 'perdido';
       const stake = tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 1500;
-      const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
+      const newProfit =
+        isVoid || !hasRealOdds ? 0 : won ? Math.round((tgRecord.odds - 1) * stake) : -stake;
 
       const marketProb =
         typeof tgRecord.marketFairProb === 'number' &&

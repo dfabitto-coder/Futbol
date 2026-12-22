@@ -616,9 +616,7 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                     </div>
                   ) : (
                     <span className="text-[11px] text-slate-400">
-                      {m.marketAnalysis?.oddsAvailable === false
-                        ? 'Cuotas no disponibles (solo predicción estadística)'
-                        : 'Sin pronóstico dentro del rango de seguridad'}
+                      Sin pronóstico dentro del rango de seguridad
                     </span>
                   )}
 

@@ -85,9 +85,9 @@ export interface TeamStats {
 
 export interface BookmakerOdds {
   bookmaker: 'Pinnacle' | 'Bet365' | 'DraftKings' | 'FanDuel' | '1xBet' | 'BetMGM' | 'Unibet' | string;
-  home?: number;
-  draw?: number;
-  away?: number;
+  home: number;
+  draw: number;
+  away: number;
   over25?: number;
   under25?: number;
   bttsYes?: number;
@@ -99,27 +99,21 @@ export interface BookmakerOdds {
   closingDraw?: number;
   closingAway?: number;
   lastUpdated?: string;
-  isEspnOdds?: boolean;
-  isLiveOddsApi?: boolean;
 }
 
 export interface MarketAnalysis {
-  oddsAvailable: boolean;
-  has1X2Odds: boolean;
-  hasOverUnder25Odds: boolean;
-  statusMessage?: string;
-  consensusHome?: number;
-  consensusDraw?: number;
-  consensusAway?: number;
-  consensusOver25?: number;
-  consensusUnder25?: number;
-  bestHome?: { odds: number; bookmaker: string };
-  bestDraw?: { odds: number; bookmaker: string };
-  bestAway?: { odds: number; bookmaker: string };
-  bestOver25?: { odds: number; bookmaker: string };
-  bestUnder25?: { odds: number; bookmaker: string };
+  consensusHome: number;
+  consensusDraw: number;
+  consensusAway: number;
+  consensusOver25: number;
+  consensusUnder25: number;
+  bestHome: { odds: number; bookmaker: string };
+  bestDraw: { odds: number; bookmaker: string };
+  bestAway: { odds: number; bookmaker: string };
+  bestOver25: { odds: number; bookmaker: string };
+  bestUnder25: { odds: number; bookmaker: string };
   
-  // Pinnacle Fair Devigged Odds (solo cuando existen cuotas reales completas)
+  // Pinnacle Fair Devigged Odds
   pinnacleRaw?: { home: number; draw: number; away: number; over25?: number; under25?: number };
   pinnacleMarginPct?: number;
   pinnacleFairHome?: number;

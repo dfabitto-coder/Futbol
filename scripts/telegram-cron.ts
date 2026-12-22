@@ -64,8 +64,8 @@ function getSnapshotYearMonth(snap: { date?: string; capturedAt?: string }): str
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-const MIN_PROSPECTIVE_SAMPLES = 30;
-const MAX_STALE_CHALLENGER_SAMPLES = 60;
+const MIN_PROSPECTIVE_SAMPLES = 200;
+const MAX_STALE_CHALLENGER_SAMPLES = 400;
 const MIN_BRIER_IMPROVEMENT = 0.002;
 
 interface PreMatchMatchSnapshot {
@@ -665,7 +665,7 @@ async function runCloudCron() {
       userDataChanged = true;
       console.log(`[Compuerta Promoción] ✅ ${validationState.lastDecision}`);
     } else if (n >= MAX_STALE_CHALLENGER_SAMPLES) {
-      // Si tras 60 partidos futuros el Challenger no supera al Champion y al Baseline, descartarlo y reiniciar
+      // Si tras 400 partidos futuros el Challenger no supera al Champion y al Baseline, descartarlo y reiniciar
       const resetBase =
         baseBrier + MIN_BRIER_IMPROVEMENT < champBrier ? { ...DEFAULT_MODEL_WEIGHTS } : { ...championWeights };
       candidateWeights = {

@@ -20,6 +20,8 @@ import { EvaluatedMatch, LeagueId, Match, ModelWeights } from '../../types/footb
 import { fetchHistoricalMatches } from '../../services/api';
 import { calculateBrierScore, calculateLogLoss, runModelInference } from '../../engine/quantitativeModel';
 import { analyzeMarketOdds, evaluateAllSignals } from '../../engine/valueBetting';
+import { classifyMarketCategory } from '../../context/FilterContext';
+import { isNonPnlSecondaryMarket } from '../../services/telegramNotifications';
 import { LEAGUES_DATA } from '../LeagueFilter';
 
 interface BacktestingTabProps {
@@ -107,7 +109,7 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({ weights }) => {
           status: won ? 'acertado' : 'fallido',
           brierScore: brier,
           logLoss,
-          clvPct: best.clvEstimatedPct || 1.8,
+          clvPct: best.clvEstimatedPct,
           stake,
           profitOrLoss: profit,
           usedFactors: inference.factors,
@@ -130,8 +132,12 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({ weights }) => {
   const total = backtestRecords.length;
   const won = backtestRecords.filter((r) => r.status === 'acertado').length;
   const hitRate = total > 0 ? (won / total) * 100 : 0;
-  const totalStaked = total * 25.0;
-  const netProfit = backtestRecords.reduce(
+  const financialRecords = backtestRecords.filter((r) => {
+    const cat = r.marketCategory || classifyMarketCategory(r.pick, r.selectionName);
+    return !r.isSimulatedOdds && !isNonPnlSecondaryMarket(cat);
+  });
+  const totalStaked = financialRecords.length * 25.0;
+  const netProfit = financialRecords.reduce(
     (acc, curr) => acc + (typeof curr.profitOrLoss === 'number' ? curr.profitOrLoss : 0),
     0
   );

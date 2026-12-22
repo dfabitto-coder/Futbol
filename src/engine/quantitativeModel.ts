@@ -307,23 +307,25 @@ export function runModelInference(
   refereeInfo?: { name?: string; cardsAvg?: number }
 ): {
   dixonColes: DixonColesResult;
-  cornersModel: CornersModelProjection;
-  cardsModel: CardsModelProjection;
+  cornersModel?: CornersModelProjection;
+  cardsModel?: CardsModelProjection;
   factors: QuantitativeFactors;
   lambda: number;
   mu: number;
-  expectedCorners: number;
-  over85CornersProb: number;
-  under85CornersProb: number;
-  over95CornersProb: number;
-  under95CornersProb: number;
-  over105CornersProb: number;
-  under105CornersProb: number;
-  expectedCards: number;
-  over35CardsProb: number;
-  under35CardsProb: number;
-  over45CardsProb: number;
-  under45CardsProb: number;
+  expectedCorners?: number;
+  over85CornersProb?: number;
+  under85CornersProb?: number;
+  over95CornersProb?: number;
+  under95CornersProb?: number;
+  over105CornersProb?: number;
+  under105CornersProb?: number;
+  expectedCards?: number;
+  over35CardsProb?: number;
+  under35CardsProb?: number;
+  over45CardsProb?: number;
+  under45CardsProb?: number;
+  over55CardsProb?: number;
+  under55CardsProb?: number;
   topDrivers: Array<{ factorName: string; impact: string; weight: number }>;
   confidenceInterval: { minProb: number; maxProb: number };
 } {
@@ -333,10 +335,10 @@ export function runModelInference(
   const dixonColes = calculateDixonColes(lambda, mu, -0.11);
   const topDrivers = computeTopDrivers(factors, weights);
 
-  // 2. CÓRNERS: Independent Poisson distribution with dedicated corners calibration
+  // 2. CÓRNERS: Independent Poisson distribution (solo con datos reales ESPN de ambos equipos)
   const cornersModel = calculateCornersPoissonModel(home, away, weights.cornersCalibration);
 
-  // 3. TARJETAS: Independent Negative Binomial distribution with dedicated cards calibration
+  // 3. TARJETAS: Independent Negative Binomial distribution (solo con datos reales ESPN de ambos equipos)
   const cardsModel = calculateCardsNegativeBinomialModel(home, away, refereeInfo, weights.cardsCalibration);
 
   // Confidence interval (+/- 3.5% uncertainty range)
@@ -348,23 +350,33 @@ export function runModelInference(
 
   return {
     dixonColes,
-    cornersModel,
-    cardsModel,
+    ...(cornersModel ? { cornersModel } : {}),
+    ...(cardsModel ? { cardsModel } : {}),
     factors,
     lambda,
     mu,
-    expectedCorners: cornersModel.expectedTotalCorners,
-    over85CornersProb: cornersModel.over85Prob,
-    under85CornersProb: cornersModel.under85Prob,
-    over95CornersProb: cornersModel.over95Prob,
-    under95CornersProb: cornersModel.under95Prob,
-    over105CornersProb: cornersModel.over105Prob,
-    under105CornersProb: cornersModel.under105Prob,
-    expectedCards: cardsModel.expectedTotalCards,
-    over35CardsProb: cardsModel.over35CardsProb,
-    under35CardsProb: cardsModel.under35CardsProb,
-    over45CardsProb: cardsModel.over45CardsProb,
-    under45CardsProb: cardsModel.under45CardsProb,
+    ...(cornersModel
+      ? {
+          expectedCorners: cornersModel.expectedTotalCorners,
+          over85CornersProb: cornersModel.over85Prob,
+          under85CornersProb: cornersModel.under85Prob,
+          over95CornersProb: cornersModel.over95Prob,
+          under95CornersProb: cornersModel.under95Prob,
+          over105CornersProb: cornersModel.over105Prob,
+          under105CornersProb: cornersModel.under105Prob,
+        }
+      : {}),
+    ...(cardsModel
+      ? {
+          expectedCards: cardsModel.expectedTotalCards,
+          over35CardsProb: cardsModel.over35CardsProb,
+          under35CardsProb: cardsModel.under35CardsProb,
+          over45CardsProb: cardsModel.over45CardsProb,
+          under45CardsProb: cardsModel.under45CardsProb,
+          over55CardsProb: cardsModel.over55CardsProb,
+          under55CardsProb: cardsModel.under55CardsProb,
+        }
+      : {}),
     topDrivers,
     confidenceInterval,
   };

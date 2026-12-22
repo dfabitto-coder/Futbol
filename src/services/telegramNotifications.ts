@@ -17,7 +17,7 @@ import {
   classifyMarketCategory,
   getDynamicTrafficLight,
   getFilteredMatchSignals,
-  getRiskEquivalenceKey,
+  isMarketEnabledInProfile,
   MarketCategory,
 } from '../context/FilterContext';
 import { DEFAULT_MODEL_WEIGHTS, runModelInference } from '../engine/quantitativeModel';
@@ -481,19 +481,22 @@ export interface SentTelegramPickRecord {
   pick: string;
   matchName: string;
   selectionName: string;
-  edgePct: number;
-  odds: number;
+  edgePct?: number;
+  odds?: number;
+  noOddsMode?: boolean;
+  minOdds?: number;
+  marketLine?: string;
   marketCategory: MarketCategory;
   modelProb: number;
   baselineProb?: number;
   candidateProb?: number;
-  impliedProb: number;
+  impliedProb?: number;
   marketFairProb?: number;
   clvEstimatedPct?: number;
   modelVersion: string;
   leagueName: string;
-  bookmaker: string;
-  stake: number;
+  bookmaker?: string;
+  stake?: number;
   date: string;
   usedFactors?: QuantitativeFactors;
   weightsSnapshot?: ModelWeights;
@@ -546,8 +549,47 @@ export function extractPickProbFromInference(
     case 'Cards_Under3.5': return inference.under35CardsProb;
     case 'Cards_Over4.5': return inference.over45CardsProb;
     case 'Cards_Under4.5': return inference.under45CardsProb;
+    case 'Cards_Over5.5': return inference.over55CardsProb;
+    case 'Cards_Under5.5': return inference.under55CardsProb;
     default: return undefined;
   }
+}
+
+export interface MarketLineStats {
+  marketCategory: 'CORNERS' | 'TARJETAS';
+  lineLabel: string;
+  count: number;
+  wins: number;
+  losses: number;
+  voids: number;
+  pending: number;
+  hitRatePct: number;
+  breakEvenOdds: number | null; // 1 / (wins / count)
+}
+
+export function isNonPnlSecondaryMarket(category?: string): boolean {
+  return category === 'CORNERS' || category === 'TARJETAS';
+}
+
+export function isExcludedLegacyRecord(rec: any): boolean {
+  if (!rec) return true;
+  if (rec.isSimulatedOdds === true) return true;
+  if (rec.oddsSource === 'simulated') return true;
+  if (rec.predictionSource === 'reconstructed_post_match') return true;
+  return false;
+}
+
+export function resolveSecondaryMarketLineLabel(
+  pick: string,
+  selectionName: string,
+  marketCategory: 'CORNERS' | 'TARJETAS'
+): string {
+  const unitLabel = marketCategory === 'CORNERS' ? 'Córners' : 'Tarjetas';
+  const source = `${pick || ''} ${selectionName || ''}`.toLowerCase();
+  const numMatch = `${pick || ''} ${selectionName || ''}`.match(/(\d+(?:\.\d+)?)/);
+  const threshold = numMatch ? numMatch[1] : marketCategory === 'CORNERS' ? '9.5' : '3.5';
+  const isUnder = source.includes('under') || source.includes('menos');
+  return `${isUnder ? 'Menos' : 'Más'} de ${threshold} ${unitLabel}`;
 }
 
 export interface BenchmarkBucketStats {
@@ -580,6 +622,7 @@ export interface TelegramBenchmarkMetrics {
   byVersion: Record<string, BenchmarkBucketStats>;
   byMarket: Record<string, BenchmarkBucketStats>;
   byLeague: Record<string, BenchmarkBucketStats>;
+  byMarketLine: Record<string, MarketLineStats>;
 }
 
 interface InternalBenchmarkAcc extends BenchmarkBucketStats {
@@ -642,6 +685,7 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
   const versionAcc: Record<string, InternalBenchmarkAcc> = {};
   const marketAcc: Record<string, InternalBenchmarkAcc> = {};
   const leagueAcc: Record<string, InternalBenchmarkAcc> = {};
+  const lineAcc: Record<string, MarketLineStats> = {};
 
   const finalize = <T extends InternalBenchmarkAcc>(b: T) => {
     const hitRatePct = b.count > 0 ? Number(((b.wins / b.count) * 100).toFixed(2)) : 0;
@@ -709,29 +753,74 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
   };
 
   for (const rec of telegramHistory || []) {
-    if (!rec) continue;
+    if (!rec || isExcludedLegacyRecord(rec)) continue;
+
+    const marketKey =
+      rec.marketCategory && rec.marketCategory !== 'OTROS' && rec.marketCategory !== 'OTRO'
+        ? String(rec.marketCategory)
+        : classifyMarketCategory(rec.pick || '', rec.selectionName || '');
+    const isSecondaryNoPnl = isNonPnlSecondaryMarket(marketKey);
+
+    // Excluir registros viejos de córners/tarjetas que tenían cuotas simuladas antes del modo "sin cuota".
+    const isLegacySimulatedSecondary =
+      isSecondaryNoPnl &&
+      !rec.noOddsMode &&
+      typeof rec.odds === 'number' &&
+      Number.isFinite(rec.odds) &&
+      rec.odds > 1.01;
+    if (isLegacySimulatedSecondary) continue;
+
+    const ensureLineBucket = (cat: 'CORNERS' | 'TARJETAS') => {
+      const lineLabel =
+        rec.marketLine ||
+        resolveSecondaryMarketLineLabel(rec.pick || '', rec.selectionName || '', cat);
+      const lineKey = `${cat}|${lineLabel}`;
+      if (!lineAcc[lineKey]) {
+        lineAcc[lineKey] = {
+          marketCategory: cat,
+          lineLabel,
+          count: 0,
+          wins: 0,
+          losses: 0,
+          voids: 0,
+          pending: 0,
+          hitRatePct: 0,
+          breakEvenOdds: null,
+        };
+      }
+      return lineAcc[lineKey];
+    };
+
     if (rec.status === 'pendiente') {
       overallAcc.pending += 1;
+      if (isSecondaryNoPnl) ensureLineBucket(marketKey as 'CORNERS' | 'TARJETAS').pending += 1;
       continue;
     }
     if (rec.status === 'anulado') {
       overallAcc.voids += 1;
+      if (isSecondaryNoPnl) ensureLineBucket(marketKey as 'CORNERS' | 'TARJETAS').voids += 1;
       continue;
     }
     const isWin = rec.status === 'ganado' || rec.status === 'acertado';
     const isLoss = rec.status === 'perdido' || rec.status === 'fallido';
     if (!isWin && !isLoss) continue;
 
-    const hasValidOdds = typeof rec.odds === 'number' && Number.isFinite(rec.odds) && rec.odds > 1.01;
+    const hasValidOdds =
+      !isSecondaryNoPnl &&
+      !rec.noOddsMode &&
+      typeof rec.odds === 'number' &&
+      Number.isFinite(rec.odds) &&
+      rec.odds > 1.01;
     const stake = hasValidOdds && rec.stake && rec.stake > 0 ? rec.stake : 0;
-    const pnl =
-      typeof rec.profitOrLoss === 'number'
-        ? rec.profitOrLoss
-        : hasValidOdds && stake > 0
-        ? isWin
-          ? Math.round((rec.odds - 1) * stake)
-          : -stake
-        : 0;
+    const pnl = !hasValidOdds
+      ? 0
+      : typeof rec.profitOrLoss === 'number'
+      ? rec.profitOrLoss
+      : stake > 0
+      ? isWin
+        ? Math.round((rec.odds - 1) * stake)
+        : -stake
+      : 0;
 
     const brier =
       typeof rec.brierScore === 'number'
@@ -746,7 +835,10 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
         ? Number(Math.pow(rec.baselineProb - (isWin ? 1 : 0), 2).toFixed(4))
         : undefined;
     const marketProb =
-      typeof rec.marketFairProb === 'number' && rec.marketFairProb > 0 && rec.marketFairProb < 1
+      !isSecondaryNoPnl &&
+      typeof rec.marketFairProb === 'number' &&
+      rec.marketFairProb > 0 &&
+      rec.marketFairProb < 1
         ? rec.marketFairProb
         : undefined;
     const marketBrier =
@@ -775,25 +867,30 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
           : calculateBinaryLogLoss(marketProb, isWin)
         : undefined;
 
-    const clvVal = typeof rec.clvPct === 'number' ? rec.clvPct : undefined;
+    const clvVal = !isSecondaryNoPnl && typeof rec.clvPct === 'number' ? rec.clvPct : undefined;
 
     const versionKey = String(rec.modelVersion || 'sin_version');
-    const marketKey =
-      rec.marketCategory && rec.marketCategory !== 'OTROS' && rec.marketCategory !== 'OTRO'
-        ? String(rec.marketCategory)
-        : classifyMarketCategory(rec.pick || '', rec.selectionName || '');
     const leagueKey = String(rec.leagueName || 'Sin liga');
 
     if (!versionAcc[versionKey]) versionAcc[versionKey] = createEmptyBucket();
     if (!marketAcc[marketKey]) marketAcc[marketKey] = createEmptyBucket();
     if (!leagueAcc[leagueKey]) leagueAcc[leagueKey] = createEmptyBucket();
 
+    if (isSecondaryNoPnl) {
+      const lb = ensureLineBucket(marketKey as 'CORNERS' | 'TARJETAS');
+      lb.count += 1;
+      if (isWin) lb.wins += 1;
+      if (isLoss) lb.losses += 1;
+    }
+
     for (const bucket of [overallAcc, versionAcc[versionKey], marketAcc[marketKey], leagueAcc[leagueKey]]) {
       bucket.count += 1;
       if (isWin) bucket.wins += 1;
       if (isLoss) bucket.losses += 1;
-      bucket.totalStaked += stake;
-      bucket.totalPnl += pnl;
+      if (hasValidOdds) {
+        bucket.totalStaked += stake;
+        bucket.totalPnl += pnl;
+      }
       if (brier !== undefined) {
         bucket.brierCount += 1;
         bucket._brierSum += brier;
@@ -837,6 +934,17 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
   for (const [k, v] of Object.entries(leagueAcc)) {
     byLeague[k] = finalize(v);
   }
+  const byMarketLine: Record<string, MarketLineStats> = {};
+  for (const [k, v] of Object.entries(lineAcc)) {
+    const hitRatePct = v.count > 0 ? Number(((v.wins / v.count) * 100).toFixed(2)) : 0;
+    const hitProb = v.count > 0 ? v.wins / v.count : 0;
+    const breakEvenOdds = hitProb > 0 ? Number((1 / hitProb).toFixed(2)) : null;
+    byMarketLine[k] = {
+      ...v,
+      hitRatePct,
+      breakEvenOdds,
+    };
+  }
 
   return {
     updatedAt: new Date().toISOString(),
@@ -844,7 +952,201 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
     byVersion,
     byMarket,
     byLeague,
+    byMarketLine,
   };
+}
+
+export interface NoOddsSecondaryCandidate {
+  match: Match;
+  pick: BetPick;
+  marketCategory: 'CORNERS' | 'TARJETAS';
+  marketName: string;
+  selectionName: string;
+  marketLine: string;
+  modelProb: number;
+  minOdds: number;
+  expectedTotal: number;
+  modelEngine: 'POISSON_CORNERS_10G' | 'NEG_BINOMIAL_CARDS_REF';
+  detailLine: string;
+}
+
+export const MIN_NO_ODDS_SECONDARY_PROB = 0.60;
+
+export function selectNoOddsSecondaryPicks(
+  matches: Match[],
+  activeProfile: SearchProfile,
+  weights: ModelWeights,
+  nowMs: number = Date.now()
+): NoOddsSecondaryCandidate[] {
+  const todayStr = new Date(nowMs).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+  const bestPerMatch: NoOddsSecondaryCandidate[] = [];
+
+  for (const m of matches) {
+    if (m.status !== 'scheduled') continue;
+    const kickoffMs = new Date(m.date).getTime();
+    if (!Number.isFinite(kickoffMs) || kickoffMs <= nowMs) continue;
+
+    const matchDateStr = new Date(m.date).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    if (matchDateStr !== todayStr) continue;
+
+    if (
+      Array.isArray(activeProfile.selectedLeagues) &&
+      activeProfile.selectedLeagues.length > 0 &&
+      !activeProfile.selectedLeagues.includes(m.leagueId)
+    ) {
+      continue;
+    }
+
+    const inference = runModelInference(m.homeTeam, m.awayTeam, weights, {
+      name: m.refereeName,
+      cardsAvg: m.refereeCardsAvg,
+    });
+
+    const matchCandidates: NoOddsSecondaryCandidate[] = [];
+
+    // Córners: exigir datos reales ESPN de AMBOS equipos y prob >= 60%
+    if (
+      inference.cornersModel?.hasRealTeamCorners === true &&
+      m.dataAvailability?.hasRealCornersStats === true &&
+      isMarketEnabledInProfile('Corners_Over9.5', activeProfile.selectedMarkets)
+    ) {
+      const cm = inference.cornersModel;
+      const cornerLines: Array<{ pick: BetPick; label: string; prob: number }> = [
+        { pick: 'Corners_Over8.5', label: 'Más de 8.5 Córners', prob: cm.over85Prob },
+        { pick: 'Corners_Under8.5', label: 'Menos de 8.5 Córners', prob: cm.under85Prob },
+        { pick: 'Corners_Over9.5', label: 'Más de 9.5 Córners', prob: cm.over95Prob },
+        { pick: 'Corners_Under9.5', label: 'Menos de 9.5 Córners', prob: cm.under95Prob },
+        { pick: 'Corners_Over10.5', label: 'Más de 10.5 Córners', prob: cm.over105Prob },
+        { pick: 'Corners_Under10.5', label: 'Menos de 10.5 Córners', prob: cm.under105Prob },
+      ];
+      for (const line of cornerLines) {
+        if (Number.isFinite(line.prob) && line.prob >= MIN_NO_ODDS_SECONDARY_PROB) {
+          matchCandidates.push({
+            match: m,
+            pick: line.pick,
+            marketCategory: 'CORNERS',
+            marketName: 'Córners (Datos reales ESPN)',
+            selectionName: line.label,
+            marketLine: line.label,
+            modelProb: line.prob,
+            minOdds: Number((1.05 / line.prob).toFixed(2)),
+            expectedTotal: cm.expectedTotalCorners,
+            modelEngine: 'POISSON_CORNERS_10G',
+            detailLine: `${m.homeTeam.name}: ${cm.homeCornersForAvg10.toFixed(1)} a favor / ${cm.homeCornersAgainstAvg10.toFixed(1)} en contra | ${m.awayTeam.name}: ${cm.awayCornersForAvg10.toFixed(1)} a favor / ${cm.awayCornersAgainstAvg10.toFixed(1)} en contra`,
+          });
+        }
+      }
+    }
+
+    // Tarjetas: exigir datos reales ESPN de AMBOS equipos y prob >= 60%
+    if (
+      inference.cardsModel?.hasRealCardsInputs === true &&
+      m.dataAvailability?.hasRealCardsStats === true &&
+      isMarketEnabledInProfile('Cards_Over3.5', activeProfile.selectedMarkets)
+    ) {
+      const km = inference.cardsModel;
+      const cardLines: Array<{ pick: BetPick; label: string; prob: number }> = [
+        { pick: 'Cards_Over3.5', label: 'Más de 3.5 Tarjetas', prob: km.over35CardsProb },
+        { pick: 'Cards_Under3.5', label: 'Menos de 3.5 Tarjetas', prob: km.under35CardsProb },
+        { pick: 'Cards_Over4.5', label: 'Más de 4.5 Tarjetas', prob: km.over45CardsProb },
+        { pick: 'Cards_Under4.5', label: 'Menos de 4.5 Tarjetas', prob: km.under45CardsProb },
+        { pick: 'Cards_Over5.5', label: 'Más de 5.5 Tarjetas', prob: km.over55CardsProb },
+        { pick: 'Cards_Under5.5', label: 'Menos de 5.5 Tarjetas', prob: km.under55CardsProb },
+      ];
+      for (const line of cardLines) {
+        if (Number.isFinite(line.prob) && line.prob >= MIN_NO_ODDS_SECONDARY_PROB) {
+          const refText =
+            km.refereeCardsAvg !== undefined
+              ? ` | Árbitro: ${km.refereeName} (${km.refereeCardsAvg.toFixed(1)}/p)`
+              : m.refereeName
+              ? ` | Árbitro: ${m.refereeName}`
+              : '';
+          matchCandidates.push({
+            match: m,
+            pick: line.pick,
+            marketCategory: 'TARJETAS',
+            marketName: 'Tarjetas (Datos reales ESPN)',
+            selectionName: line.label,
+            marketLine: line.label,
+            modelProb: line.prob,
+            minOdds: Number((1.05 / line.prob).toFixed(2)),
+            expectedTotal: km.expectedTotalCards,
+            modelEngine: 'NEG_BINOMIAL_CARDS_REF',
+            detailLine: `${m.homeTeam.name}: ${km.homeFoulsAvg.toFixed(1)} faltas / ${(m.homeTeam.cardsAvg ?? 0).toFixed(1)} tarj. | ${m.awayTeam.name}: ${km.awayFoulsAvg.toFixed(1)} faltas / ${(m.awayTeam.cardsAvg ?? 0).toFixed(1)} tarj.${refText}`,
+          });
+        }
+      }
+    }
+
+    if (matchCandidates.length > 0) {
+      matchCandidates.sort((a, b) => b.modelProb - a.modelProb);
+      bestPerMatch.push(matchCandidates[0]);
+    }
+  }
+
+  bestPerMatch.sort((a, b) => b.modelProb - a.modelProb);
+  return bestPerMatch;
+}
+
+export function formatNoOddsTelegramMessage(params: {
+  candidate: NoOddsSecondaryCandidate;
+  rank: number;
+  totalPicks: number;
+  timezone: string;
+  slotLabel?: string;
+}): string {
+  const { candidate: c, rank, totalPicks, timezone, slotLabel } = params;
+  const m = c.match;
+  const engineLabel =
+    c.modelEngine === 'POISSON_CORNERS_10G'
+      ? '🚩 Poisson Córners (Datos reales ESPN)'
+      : '🟨 Binomial Negativa Tarjetas (Datos reales ESPN)';
+
+  let kickoffStr = m.date;
+  try {
+    const dt = new Date(m.date);
+    kickoffStr = new Intl.DateTimeFormat('es-CO', {
+      timeZone: timezone || 'America/Bogota',
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(dt);
+  } catch {}
+
+  const titleHeader =
+    totalPicks === 1 ? `⚽ <b> (TOP 1) • FUTBOL </b>` : `⚽ <b> TOP  #${rank} DE ${totalPicks} • FUTBOL </b>`;
+
+  const lines: string[] = [
+    titleHeader,
+    slotLabel
+      ? `⏰ <b>Horario Programado:</b> ${escapeHtml(slotLabel)} (${escapeHtml(timezone)})`
+      : `⚡ <b>Envío Directo Instantáneo</b> (${escapeHtml(timezone)})`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `⚪ <b>ESTADO: sin cuota</b> <i>(Prob. mín: 60% • Datos reales ESPN)</i>`,
+    ``,
+    `🏆 <b>Liga:</b> ${escapeHtml(m.leagueFlag || '⚽')} ${escapeHtml(m.leagueName)}`,
+    `⚔️ <b>Partido:</b> <b>${escapeHtml(m.homeTeam.name)} vs ${escapeHtml(m.awayTeam.name)}</b>`,
+    `🕒 <b>Inicio:</b> ${escapeHtml(kickoffStr)} <i>(No iniciado)</i>`,
+    ``,
+    `📐 <b>Módulo:</b> ${escapeHtml(engineLabel)}`,
+    `🎯 <b>Mercado:</b> ${escapeHtml(c.marketName)}`,
+    `💎 <b>Pick:</b> <b>${escapeHtml(c.selectionName)}</b>`,
+    ``,
+    `📊 <b>Cuota:</b> <b>sin cuota</b>`,
+    `🧮 <b>Prob. Modelo:</b> <b>${(c.modelProb * 100).toFixed(1)}%</b>`,
+    `⚖️ <b>Cuota mínima (1.05 / prob):</b> <b>@${c.minOdds.toFixed(2)}</b>`,
+    ``,
+    `🔬 <b>Promedios reales ESPN (ambos equipos):</b>`,
+    `• Media proyectada: <b>${c.expectedTotal.toFixed(2)}</b>`,
+    `• ${escapeHtml(c.detailLine)}`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `⚠️ <i>Mercado sin cuota real disponible. Solo apostar si tu casa ofrece cuota igual o mayor a <b>@${c.minOdds.toFixed(2)}</b>.</i>`,
+  ];
+
+  return lines.join('\n');
 }
 
 export async function sendTop2UpcomingToTelegram(params: {
@@ -896,7 +1198,7 @@ export async function sendTop2UpcomingToTelegram(params: {
   const combinedResolved: any[] = [];
 
   for (const rec of [...telegramHistory, ...historicalRecords]) {
-    if (!rec) continue;
+    if (!rec || isExcludedLegacyRecord(rec)) continue;
     const statusLower = String(rec.status || '').toLowerCase();
     const isWin = statusLower === 'acertado' || statusLower === 'ganado';
     const isLoss = statusLower === 'fallido' || statusLower === 'perdido';
@@ -930,7 +1232,9 @@ export async function sendTop2UpcomingToTelegram(params: {
     }
     if (rec._isWin) marketPerformance[cat].wins += 1;
     if (rec._isLoss) marketPerformance[cat].losses += 1;
-    marketPerformance[cat].pnl += rec.profitOrLoss || 0;
+    if (!isNonPnlSecondaryMarket(cat) && !rec.noOddsMode && typeof rec.profitOrLoss === 'number') {
+      marketPerformance[cat].pnl += rec.profitOrLoss;
+    }
     if (typeof rec.brierScore === 'number') {
       marketPerformance[cat].brierSum += rec.brierScore;
       marketPerformance[cat].brierCount += 1;
@@ -985,30 +1289,42 @@ export async function sendTop2UpcomingToTelegram(params: {
   });
 
   // Top 2: máximo 1 pick por partido.
-  // 1) Conservar el pick válido verde de mayor prioridad.
-  // 2) Para el segundo, buscar únicamente otro partido distinto que pase los filtros.
-  // 3) Si no existe otro partido válido, enviar solo uno.
-  const topPicks: typeof greenCandidates = [];
+  // 1) Priorizar picks verdes con cuota real válida.
+  // 2) Mantener córners/tarjetas en modo "sin cuota" (prob >= 60% y datos reales ESPN de ambos equipos)
+  //    cuando haya espacio disponible en el Top 2 (o si no hay picks con cuota real).
+  type SelectedEntry =
+    | { kind: 'odds'; match: Match; signal: ValueEdgeSignal }
+    | { kind: 'no_odds'; match: Match; candidate: NoOddsSecondaryCandidate };
 
-  if (greenCandidates.length > 0) {
-    const firstPick = greenCandidates[0];
-    topPicks.push(firstPick);
+  const noOddsSecondaryCandidates = selectNoOddsSecondaryPicks(
+    matches,
+    activeProfile,
+    activeWeightsSnapshot
+  );
 
-    const otherMatchPick = greenCandidates.find(
-      (candidate) => candidate.match.id !== firstPick.match.id
-    );
+  const selectedEntries: SelectedEntry[] = [];
+  const usedMatchIds = new Set<string>();
 
-    if (otherMatchPick) {
-      topPicks.push(otherMatchPick);
-    }
+  for (const g of greenCandidates) {
+    if (selectedEntries.length >= 2) break;
+    if (usedMatchIds.has(g.match.id)) continue;
+    selectedEntries.push({ kind: 'odds', match: g.match, signal: g.signal });
+    usedMatchIds.add(g.match.id);
   }
 
-  if (topPicks.length === 0) {
+  for (const c of noOddsSecondaryCandidates) {
+    if (selectedEntries.length >= 2) break;
+    if (usedMatchIds.has(c.match.id)) continue;
+    selectedEntries.push({ kind: 'no_odds', match: c.match, candidate: c });
+    usedMatchIds.add(c.match.id);
+  }
+
+  if (selectedEntries.length === 0) {
     const infoMsg = [
       `⚽ <b> • FUTBOL </b>`,
       `⏰ <b>Horario:</b> ${escapeHtml(slotLabel || 'Manual')} (${escapeHtml(config.timezone)})`,
       ``,
-      `En este momento no se encontraron pronósticos en partidos por iniciar que tengan semáforo VERDE (🟢 APOSTAR) bajo tus filtros activos (Edge mín: +${minEdge}%).`,
+      `En este momento no se encontraron pronósticos en partidos por iniciar que cumplan tus filtros activos (cuota real con Edge mín: +${minEdge}% o córners/tarjetas sin cuota con Prob ≥ 60% y datos reales ESPN de ambos equipos).`,
     ].join('\n');
 
     const res = await sendTelegramHtmlMessage(config.telegramBotToken, config.telegramChatId, infoMsg);
@@ -1022,22 +1338,32 @@ export async function sendTop2UpcomingToTelegram(params: {
 
   const picksSent: SentTelegramPickRecord[] = [];
 
-  for (let i = 0; i < topPicks.length; i++) {
-    const item = topPicks[i];
+  for (let i = 0; i < selectedEntries.length; i++) {
+    const entry = selectedEntries[i];
     // 🛡️ FIX: Pausa de 1.5 segundos para evitar el Rate Limit de Telegram si hay 2 picks
     if (i > 0) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
-    const htmlMessage = formatIndividualPickTelegramMessage({
-      match: item.match,
-      signal: item.signal,
-      rank: i + 1,
-      totalPicks: topPicks.length,
-      activeProfile,
-      bankroll,
-      timezone: config.timezone || 'America/Bogota',
-      slotLabel,
-    });
+
+    const htmlMessage =
+      entry.kind === 'odds'
+        ? formatIndividualPickTelegramMessage({
+            match: entry.match,
+            signal: entry.signal,
+            rank: i + 1,
+            totalPicks: selectedEntries.length,
+            activeProfile,
+            bankroll,
+            timezone: config.timezone || 'America/Bogota',
+            slotLabel,
+          })
+        : formatNoOddsTelegramMessage({
+            candidate: entry.candidate,
+            rank: i + 1,
+            totalPicks: selectedEntries.length,
+            timezone: config.timezone || 'America/Bogota',
+            slotLabel,
+          });
 
     const sendRes = await sendTelegramHtmlMessage(
       config.telegramBotToken,
@@ -1054,62 +1380,100 @@ export async function sendTop2UpcomingToTelegram(params: {
       };
     }
 
+    const pickCode = entry.kind === 'odds' ? entry.signal.pick : entry.candidate.pick;
     const baselineInference = runModelInference(
-      item.match.homeTeam,
-      item.match.awayTeam,
+      entry.match.homeTeam,
+      entry.match.awayTeam,
       DEFAULT_MODEL_WEIGHTS,
-      { name: item.match.refereeName, cardsAvg: item.match.refereeCardsAvg }
+      { name: entry.match.refereeName, cardsAvg: entry.match.refereeCardsAvg }
     );
-    const baselineProb = extractPickProbFromInference(baselineInference, item.signal.pick);
+    const baselineProb = extractPickProbFromInference(baselineInference, pickCode);
     const candidateProb = candidateWeights
       ? extractPickProbFromInference(
-          runModelInference(item.match.homeTeam, item.match.awayTeam, candidateWeights, {
-            name: item.match.refereeName,
-            cardsAvg: item.match.refereeCardsAvg,
+          runModelInference(entry.match.homeTeam, entry.match.awayTeam, candidateWeights, {
+            name: entry.match.refereeName,
+            cardsAvg: entry.match.refereeCardsAvg,
           }),
-          item.signal.pick
+          pickCode
         )
       : undefined;
-    const pred = item.match.prediction;
+    const pred = entry.match.prediction;
+    const predictionSnapshot: PredictionSnapshot | undefined = pred
+      ? {
+          homeProb: pred.homeProb,
+          drawProb: pred.drawProb,
+          awayProb: pred.awayProb,
+          expectedHomeGoals: pred.expectedHomeGoals,
+          expectedAwayGoals: pred.expectedAwayGoals,
+          over25Prob: pred.over25Prob,
+          bttsProb: pred.bttsProb ?? 0.5,
+          ...(pred.expectedCorners !== undefined ? { expectedCorners: pred.expectedCorners } : {}),
+          ...(pred.expectedCards !== undefined ? { expectedCards: pred.expectedCards } : {}),
+        }
+      : undefined;
 
-    picksSent.push({
-      matchId: item.match.id,
-      pick: item.signal.pick,
-      matchName: `${item.match.homeTeam.name} vs ${item.match.awayTeam.name}`,
-      selectionName: item.signal.selectionName,
-      edgePct: item.signal.edgePct,
-      odds: item.signal.bestOdds,
-      marketCategory: classifyMarketCategory(item.signal.pick, item.signal.selectionName),
-      modelProb: item.signal.modelProb,
-      ...(baselineProb !== undefined ? { baselineProb: Number(baselineProb.toFixed(4)) } : {}),
-      ...(candidateProb !== undefined ? { candidateProb: Number(candidateProb.toFixed(4)) } : {}),
-      impliedProb: item.signal.impliedProb,
-      ...(item.signal.pinnacleFairOdds && item.signal.pinnacleFairOdds > 1.01
-        ? { marketFairProb: Number((1 / item.signal.pinnacleFairOdds).toFixed(4)) }
-        : {}),
-      clvEstimatedPct: item.signal.clvEstimatedPct,
-      modelVersion,
-      leagueName: item.match.leagueName,
-      bookmaker: item.signal.bookmaker,
-      stake: item.signal.recommendedStake,
-      date: item.match.date,
-      usedFactors: pred?.factors,
-      weightsSnapshot: { ...activeWeightsSnapshot },
-      predictionSnapshot: pred
-        ? {
-            homeProb: pred.homeProb,
-            drawProb: pred.drawProb,
-            awayProb: pred.awayProb,
-            expectedHomeGoals: pred.expectedHomeGoals,
-            expectedAwayGoals: pred.expectedAwayGoals,
-            over25Prob: pred.over25Prob,
-            bttsProb: pred.bttsProb ?? 0.5,
-            ...(pred.expectedCorners !== undefined ? { expectedCorners: pred.expectedCorners } : {}),
-            ...(pred.expectedCards !== undefined ? { expectedCards: pred.expectedCards } : {}),
-          }
-        : undefined,
-      ...(item.match.dataAvailability ? { dataAvailability: item.match.dataAvailability } : {}),
-    });
+    if (entry.kind === 'odds') {
+      const sig = entry.signal;
+      const cat = classifyMarketCategory(sig.pick, sig.selectionName);
+      const isSecondary = isNonPnlSecondaryMarket(cat);
+      picksSent.push({
+        matchId: entry.match.id,
+        pick: sig.pick,
+        matchName: `${entry.match.homeTeam.name} vs ${entry.match.awayTeam.name}`,
+        selectionName: sig.selectionName,
+        edgePct: sig.edgePct,
+        odds: sig.bestOdds,
+        marketCategory: cat,
+        ...(isSecondary
+          ? {
+              marketLine: resolveSecondaryMarketLineLabel(
+                sig.pick,
+                sig.selectionName,
+                cat as 'CORNERS' | 'TARJETAS'
+              ),
+            }
+          : {}),
+        modelProb: sig.modelProb,
+        ...(baselineProb !== undefined ? { baselineProb: Number(baselineProb.toFixed(4)) } : {}),
+        ...(candidateProb !== undefined ? { candidateProb: Number(candidateProb.toFixed(4)) } : {}),
+        impliedProb: sig.impliedProb,
+        ...(sig.pinnacleFairOdds && sig.pinnacleFairOdds > 1.01
+          ? { marketFairProb: Number((1 / sig.pinnacleFairOdds).toFixed(4)) }
+          : {}),
+        ...(sig.clvEstimatedPct !== undefined ? { clvEstimatedPct: sig.clvEstimatedPct } : {}),
+        modelVersion,
+        leagueName: entry.match.leagueName,
+        bookmaker: sig.bookmaker,
+        ...(isSecondary ? {} : { stake: sig.recommendedStake }),
+        date: entry.match.date,
+        usedFactors: pred?.factors,
+        weightsSnapshot: { ...activeWeightsSnapshot },
+        predictionSnapshot,
+        ...(entry.match.dataAvailability ? { dataAvailability: entry.match.dataAvailability } : {}),
+      });
+    } else {
+      const c = entry.candidate;
+      picksSent.push({
+        matchId: entry.match.id,
+        pick: c.pick,
+        matchName: `${entry.match.homeTeam.name} vs ${entry.match.awayTeam.name}`,
+        selectionName: c.selectionName,
+        noOddsMode: true,
+        minOdds: c.minOdds,
+        marketLine: c.marketLine,
+        marketCategory: c.marketCategory,
+        modelProb: c.modelProb,
+        ...(baselineProb !== undefined ? { baselineProb: Number(baselineProb.toFixed(4)) } : {}),
+        ...(candidateProb !== undefined ? { candidateProb: Number(candidateProb.toFixed(4)) } : {}),
+        modelVersion,
+        leagueName: entry.match.leagueName,
+        date: entry.match.date,
+        usedFactors: pred?.factors,
+        weightsSnapshot: { ...activeWeightsSnapshot },
+        predictionSnapshot,
+        ...(entry.match.dataAvailability ? { dataAvailability: entry.match.dataAvailability } : {}),
+      });
+    }
   }
 
   return {

@@ -98,7 +98,42 @@ const loadUserDataFromFirestore = async (email: string) => {
 };
 
 const saveUserDataToFirestore = async (email: string, data: any) => {
-  await upstashSet('user_data', data, email);
+  const existing = await upstashFetch('user_data', email);
+  const mergedRecordsMap = new Map<string, any>();
+
+  // Preservar registros guardados por el cron en la nube (nunca sobrescribirlos desde una pestaña vieja)
+  if (Array.isArray(existing?.records)) {
+    for (const r of existing.records) {
+      const k = r?.matchId || r?.id;
+      if (k) mergedRecordsMap.set(k, r);
+    }
+  }
+  if (Array.isArray(data?.records)) {
+    for (const r of data.records) {
+      const k = r?.matchId || r?.id;
+      if (!k) continue;
+      const cloudRec = mergedRecordsMap.get(k);
+      // Si la nube ya tiene el registro pre-partido, mantenerlo intacto
+      if (cloudRec?.predictionSource === 'pre_match_snapshot' && r?.predictionSource !== 'pre_match_snapshot') {
+        continue;
+      }
+      mergedRecordsMap.set(k, r);
+    }
+  }
+
+  const payload = {
+    ...(existing && typeof existing === 'object' ? existing : {}),
+    ...data,
+    records: Array.from(mergedRecordsMap.values()),
+    ...(existing?.candidateWeights && !data?.candidateWeights
+      ? { candidateWeights: existing.candidateWeights }
+      : {}),
+    ...(existing?.challengerValidation && !data?.challengerValidation
+      ? { challengerValidation: existing.challengerValidation }
+      : {}),
+  };
+
+  await upstashSet('user_data', payload, email);
 };
 
 const loadNotificationConfigFromFirestore = async (email: string | null) => {

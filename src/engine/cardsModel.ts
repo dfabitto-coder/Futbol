@@ -14,7 +14,7 @@ export const DEFAULT_CARDS_CALIBRATION: CardsCalibrationParams = {
 
 export interface CardsModelProjection {
   refereeName: string;
-  refereeCardsAvg: number;
+  refereeCardsAvg?: number;
   hasRealCardsInputs: boolean;
   homeFoulsAvg: number;
   awayFoulsAvg: number;
@@ -89,34 +89,39 @@ export function calculateCardsNegativeBinomialModel(
   away: TeamStats,
   refereeInfo?: { name?: string; cardsAvg?: number },
   calibration?: CardsCalibrationParams
-): CardsModelProjection {
-  const refereeName = refereeInfo?.name || 'Árbitro no asignado';
-  const hasRealCardsInputs =
-    (home.foulsAvg !== undefined && away.foulsAvg !== undefined) ||
-    (home.cardsAvg !== undefined && away.cardsAvg !== undefined) ||
-    refereeInfo?.cardsAvg !== undefined;
+): CardsModelProjection | undefined {
+  const hasRealTeamCards =
+    typeof home.foulsAvg === 'number' && Number.isFinite(home.foulsAvg) && home.foulsAvg > 0 &&
+    typeof away.foulsAvg === 'number' && Number.isFinite(away.foulsAvg) && away.foulsAvg > 0 &&
+    typeof home.cardsAvg === 'number' && Number.isFinite(home.cardsAvg) && home.cardsAvg >= 0 &&
+    typeof away.cardsAvg === 'number' && Number.isFinite(away.cardsAvg) && away.cardsAvg >= 0;
 
-  const homeFoulsAvg = home.foulsAvg ?? 12.0;
-  const awayFoulsAvg = away.foulsAvg ?? 12.0;
+  if (!hasRealTeamCards) {
+    return undefined;
+  }
+
+  const refereeName = refereeInfo?.name || 'Árbitro no asignado';
+  const hasRealRefAvg =
+    typeof refereeInfo?.cardsAvg === 'number' &&
+    Number.isFinite(refereeInfo.cardsAvg) &&
+    refereeInfo.cardsAvg > 0;
+
+  const homeFoulsAvg = home.foulsAvg!;
+  const awayFoulsAvg = away.foulsAvg!;
   const expectedTotalFouls = Number((homeFoulsAvg + awayFoulsAvg).toFixed(1));
 
-  const homeCardsAvg = home.cardsAvg ?? Number((homeFoulsAvg * 0.17).toFixed(2));
-  const awayCardsAvg = away.cardsAvg ?? Number((awayFoulsAvg * 0.17).toFixed(2));
-  const teamsCardsBaseline = homeCardsAvg + awayCardsAvg;
-
-  const refereeCardsAvg = refereeInfo?.cardsAvg ?? 4.1;
-
+  const teamsCardsBaseline = home.cardsAvg! + away.cardsAvg!;
   const foulsImpliedCards = expectedTotalFouls * 0.17;
-  const baseExpectedCards = hasRealCardsInputs
-    ? 0.52 * refereeCardsAvg + 0.33 * foulsImpliedCards + 0.15 * teamsCardsBaseline
-    : 4.1;
+  const baseExpectedCards = hasRealRefAvg
+    ? 0.52 * refereeInfo!.cardsAvg! + 0.33 * foulsImpliedCards + 0.15 * teamsCardsBaseline
+    : 0.65 * teamsCardsBaseline + 0.35 * foulsImpliedCards;
 
   const cal = calibration || DEFAULT_CARDS_CALIBRATION;
   const rawExpectedCards = baseExpectedCards * (cal.scale ?? 1.0) + (cal.bias ?? 0.0);
 
   const expectedTotalCards = Math.max(
-    2.2,
-    Math.min(7.8, Number(rawExpectedCards.toFixed(2)))
+    1.8,
+    Math.min(8.5, Number(rawExpectedCards.toFixed(2)))
   );
 
   const dispersionParameterR = Math.max(4.0, Math.min(20.0, cal.dispersionR ?? 8.5));
@@ -132,8 +137,8 @@ export function calculateCardsNegativeBinomialModel(
 
   return {
     refereeName,
-    refereeCardsAvg,
-    hasRealCardsInputs,
+    ...(hasRealRefAvg ? { refereeCardsAvg: refereeInfo!.cardsAvg } : {}),
+    hasRealCardsInputs: true,
     homeFoulsAvg,
     awayFoulsAvg,
     expectedTotalFouls,

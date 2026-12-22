@@ -164,7 +164,9 @@ export type BetPick =
   | 'Cards_Over3.5'
   | 'Cards_Under3.5'
   | 'Cards_Over4.5'
-  | 'Cards_Under4.5';
+  | 'Cards_Under4.5'
+  | 'Cards_Over5.5'
+  | 'Cards_Under5.5';
 
 export type StatisticalEngineType =
   | 'DIXON_COLES_GOALS'
@@ -281,6 +283,8 @@ export interface ModelPrediction {
   under35CardsProb?: number;
   over45CardsProb?: number;
   under45CardsProb?: number;
+  over55CardsProb?: number;
+  under55CardsProb?: number;
   projectedScores: Array<{ home: number; away: number; prob: number }>;
   primaryScore: { home: number; away: number; prob: number };
   bestSignal?: ValueEdgeSignal;
@@ -373,6 +377,7 @@ export interface EvaluatedMatch {
   evaluatedAt: string;
   modelVersion: string;
   predictionSource?: 'pre_match_snapshot' | 'reconstructed_post_match';
+  isSimulatedOdds?: boolean;
   pick: BetPick;
   selectionName: string;
   odds?: number;

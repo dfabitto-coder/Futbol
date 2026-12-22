@@ -228,87 +228,6 @@ async function fetchLeagueStandings(leagueId: string): Promise<Record<string, an
   }
 }
 
-// Helper: generate realistic bookmaker odds mapped to expected goals & Elo
-function generateBenchmarkOdds(homeName: string, awayName: string, homeElo: number, awayElo: number) {
-  // Elo based base win probability
-  const eloDiff = homeElo - awayElo + 65; // +65 home advantage
-  const homeProbBase = 1 / (1 + Math.pow(10, -eloDiff / 400));
-  const awayProbBase = 1 / (1 + Math.pow(10, eloDiff / 400));
-  const drawProbBase = Math.max(0.20, 1 - homeProbBase - awayProbBase);
-
-  // Normalize
-  const totalP = homeProbBase + drawProbBase + awayProbBase;
-  const p1 = homeProbBase / totalP;
-  const pX = drawProbBase / totalP;
-  const p2 = awayProbBase / totalP;
-
-  // Sharp Pinnacle baseline (2.2% margin)
-  const pinMargin = 1.022;
-  const pin1 = Number((1 / (p1 * pinMargin)).toFixed(2));
-  const pinX = Number((1 / (pX * pinMargin)).toFixed(2));
-  const pin2 = Number((1 / (p2 * pinMargin)).toFixed(2));
-  const pinO = 1.91;
-  const pinU = 1.91;
-
-  // Soft bookmakers (Bet365, DraftKings, Unibet, 1xBet) with market variances
-  return [
-    {
-      bookmaker: 'Pinnacle',
-      home: pin1,
-      draw: pinX,
-      away: pin2,
-      over25: pinO,
-      under25: pinU,
-      lastUpdated: new Date().toISOString(),
-    },
-    {
-      bookmaker: 'Bet365',
-      home: Number((pin1 * (p1 > 0.45 ? 1.04 : 0.96)).toFixed(2)),
-      draw: Number((pinX * 0.95).toFixed(2)),
-      away: Number((pin2 * (p2 > 0.35 ? 1.05 : 0.96)).toFixed(2)),
-      over25: 1.88,
-      under25: 1.95,
-      lastUpdated: new Date().toISOString(),
-    },
-    {
-      bookmaker: 'DraftKings',
-      home: Number((pin1 * 0.97).toFixed(2)),
-      draw: Number((pinX * 0.98).toFixed(2)),
-      away: Number((pin2 * 0.97).toFixed(2)),
-      over25: 1.85,
-      under25: 1.95,
-      lastUpdated: new Date().toISOString(),
-    },
-    {
-      bookmaker: 'Unibet',
-      home: Number((pin1 * (p1 < 0.4 ? 1.06 : 0.96)).toFixed(2)),
-      draw: Number((pinX * 0.97).toFixed(2)),
-      away: Number((pin2 * (p2 < 0.3 ? 1.07 : 0.95)).toFixed(2)),
-      over25: 1.90,
-      under25: 1.90,
-      lastUpdated: new Date().toISOString(),
-    },
-    {
-      bookmaker: '1xBet',
-      home: Number((pin1 * 0.99).toFixed(2)),
-      draw: Number((pinX * 1.01).toFixed(2)),
-      away: Number((pin2 * 0.99).toFixed(2)),
-      over25: 1.92,
-      under25: 1.88,
-      lastUpdated: new Date().toISOString(),
-    },
-    {
-      bookmaker: 'BetMGM',
-      home: Number((pin1 * 0.96).toFixed(2)),
-      draw: Number((pinX * 0.96).toFixed(2)),
-      away: Number((pin2 * 0.96).toFixed(2)),
-      over25: 1.87,
-      under25: 1.93,
-      lastUpdated: new Date().toISOString(),
-    },
-  ];
-}
-
 function normalizeTeamForOddsMatchServer(name: string): { full: string; tokens: string[] } {
   let clean = (name || '')
     .toLowerCase()
@@ -646,7 +565,7 @@ function extractEspnCompetitionOddsServer(comp: any): any[] {
     const openingAway = americanToDecimalOddsServer(odd.moneyline?.away?.open?.odds);
 
     parsed.push({
-      bookmaker: odd.provider?.displayName || odd.provider?.name || 'DraftKings',
+      bookmaker: odd.provider?.displayName || odd.provider?.name || 'ESPN',
       home,
       draw,
       away,
@@ -803,21 +722,37 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
         );
 
         const totalOutcomes = totals?.outcomes || [];
-        const oOutcome =
-          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over' && Number(o.point) === 2.5) ||
-          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'over');
-        const uOutcome =
-          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under' && Number(o.point) === 2.5) ||
-          totalOutcomes.find((o: any) => String(o.name || '').toLowerCase() === 'under');
+        const oOutcome = totalOutcomes.find(
+          (o: any) => String(o.name || '').toLowerCase() === 'over' && Number(o.point) === 2.5
+        );
+        const uOutcome = totalOutcomes.find(
+          (o: any) => String(o.name || '').toLowerCase() === 'under' && Number(o.point) === 2.5
+        );
 
-        if (hOutcome && aOutcome && Number(hOutcome.price) > 1.0 && Number(aOutcome.price) > 1.0) {
+        const has1X2 =
+          Boolean(hOutcome && Number(hOutcome.price) > 1.0) &&
+          Boolean(dOutcome && Number(dOutcome.price) > 1.0) &&
+          Boolean(aOutcome && Number(aOutcome.price) > 1.0);
+        const hasOU25 =
+          Boolean(oOutcome && Number(oOutcome.price) > 1.0) &&
+          Boolean(uOutcome && Number(uOutcome.price) > 1.0);
+
+        if ((has1X2 || hasOU25) && (bm.title || bm.key)) {
           oddsList.push({
-            bookmaker: bm.title || bm.key || 'Bookmaker',
-            home: Number(hOutcome.price),
-            draw: dOutcome && Number(dOutcome.price) > 1.0 ? Number(dOutcome.price) : 3.4,
-            away: Number(aOutcome.price),
-            over25: oOutcome && Number(oOutcome.price) > 1.0 ? Number(oOutcome.price) : 1.9,
-            under25: uOutcome && Number(uOutcome.price) > 1.0 ? Number(uOutcome.price) : 1.9,
+            bookmaker: bm.title || bm.key,
+            ...(has1X2
+              ? {
+                  home: Number(hOutcome.price),
+                  draw: Number(dOutcome.price),
+                  away: Number(aOutcome.price),
+                }
+              : {}),
+            ...(hasOU25
+              ? {
+                  over25: Number(oOutcome.price),
+                  under25: Number(uOutcome.price),
+                }
+              : {}),
             lastUpdated: bm.last_update || new Date().toISOString(),
             isLiveOddsApi: true,
           });
@@ -826,13 +761,10 @@ function transformEspnEvent(event: any, league: any, standings: Record<string, a
     }
   }
 
-  // Fallback to real ESPN competition odds, then calibrated benchmark odds
+  // Fallback ONLY to real ESPN competition odds; never fabricate benchmark odds
   if (oddsList.length === 0) {
     const espnRealOdds = extractEspnCompetitionOddsServer(comp);
-    oddsList =
-      espnRealOdds.length > 0
-        ? espnRealOdds
-        : generateBenchmarkOdds(homeName, awayName, homeStats.eloRating, awayStats.eloRating);
+    oddsList = espnRealOdds.length > 0 ? espnRealOdds : [];
   }
 
   return {

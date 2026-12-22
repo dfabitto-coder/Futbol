@@ -61,30 +61,34 @@ export function calculateCornersPoissonModel(
   home: TeamStats,
   away: TeamStats,
   calibration?: CornersCalibrationParams
-): CornersModelProjection {
+): CornersModelProjection | undefined {
   const hasRealTeamCorners =
-    home.cornersForAvg !== undefined &&
-    home.cornersAgainstAvg !== undefined &&
-    away.cornersForAvg !== undefined &&
-    away.cornersAgainstAvg !== undefined;
+    typeof home.cornersForAvg === 'number' && Number.isFinite(home.cornersForAvg) && home.cornersForAvg > 0 &&
+    typeof home.cornersAgainstAvg === 'number' && Number.isFinite(home.cornersAgainstAvg) && home.cornersAgainstAvg > 0 &&
+    typeof away.cornersForAvg === 'number' && Number.isFinite(away.cornersForAvg) && away.cornersForAvg > 0 &&
+    typeof away.cornersAgainstAvg === 'number' && Number.isFinite(away.cornersAgainstAvg) && away.cornersAgainstAvg > 0;
 
-  const homeCornersForAvg10 = home.cornersForAvg ?? 5.0;
-  const homeCornersAgainstAvg10 = home.cornersAgainstAvg ?? 4.4;
-  const awayCornersForAvg10 = away.cornersForAvg ?? 4.4;
-  const awayCornersAgainstAvg10 = away.cornersAgainstAvg ?? 5.0;
+  if (!hasRealTeamCorners) {
+    return undefined;
+  }
+
+  const homeCornersForAvg10 = home.cornersForAvg!;
+  const homeCornersAgainstAvg10 = home.cornersAgainstAvg!;
+  const awayCornersForAvg10 = away.cornersForAvg!;
+  const awayCornersAgainstAvg10 = away.cornersAgainstAvg!;
 
   const baseHome = Math.max(
-    2.5,
-    Math.min(8.5, Number(((homeCornersForAvg10 + awayCornersAgainstAvg10) / 2).toFixed(2)))
+    1.5,
+    Math.min(10.0, Number(((homeCornersForAvg10 + awayCornersAgainstAvg10) / 2).toFixed(2)))
   );
   const baseAway = Math.max(
-    2.0,
-    Math.min(7.5, Number(((awayCornersForAvg10 + homeCornersAgainstAvg10) / 2).toFixed(2)))
+    1.5,
+    Math.min(10.0, Number(((awayCornersForAvg10 + homeCornersAgainstAvg10) / 2).toFixed(2)))
   );
 
   const cal = calibration || DEFAULT_CORNERS_CALIBRATION;
   const rawTotal = (baseHome + baseAway) * (cal.scale ?? 1.0) + (cal.bias ?? 0.0);
-  const expectedTotalCorners = Math.max(5.5, Math.min(14.5, Number(rawTotal.toFixed(2))));
+  const expectedTotalCorners = Math.max(4.5, Math.min(16.0, Number(rawTotal.toFixed(2))));
   const ratio = baseHome + baseAway > 0 ? expectedTotalCorners / (baseHome + baseAway) : 1;
   const expectedHomeCorners = Number((baseHome * ratio).toFixed(2));
   const expectedAwayCorners = Number((baseAway * ratio).toFixed(2));
@@ -103,7 +107,7 @@ export function calculateCornersPoissonModel(
     homeCornersAgainstAvg10,
     awayCornersForAvg10,
     awayCornersAgainstAvg10,
-    hasRealTeamCorners,
+    hasRealTeamCorners: true,
     expectedHomeCorners,
     expectedAwayCorners,
     expectedTotalCorners,

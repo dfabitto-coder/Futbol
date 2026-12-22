@@ -1190,11 +1190,130 @@ function parseTeamLastFiveSummary(
   };
 }
 
+const espnPastEventStatsCache: Record<
+  string,
+  {
+    timestamp: number;
+    teams: Array<{
+      id: string;
+      cornersFor?: number;
+      fouls?: number;
+      cards?: number;
+    }>;
+  }
+> = {};
+const ESPN_PAST_STATS_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
+
+function readBoxscoreStat(statistics: any[], names: string[]): number | undefined {
+  const found = statistics.find((s: any) => names.includes(String(s?.name || '')));
+  if (!found) return undefined;
+  const val = Number(found.displayValue ?? found.value);
+  return Number.isFinite(val) && val >= 0 ? val : undefined;
+}
+
+async function fetchRealTeamBoxscoreAverages(
+  teamEntry: any,
+  teamId: string,
+  leagueId: string,
+  kickoffMs: number
+): Promise<{
+  cornersForAvg?: number;
+  cornersAgainstAvg?: number;
+  foulsAvg?: number;
+  cardsAvg?: number;
+}> {
+  const events: any[] = Array.isArray(teamEntry?.events) ? teamEntry.events : [];
+  if (events.length === 0 || !teamId) return {};
+
+  const pastIds: Array<{ id: string; leagueSlug: string }> = [];
+  const defaultSlug = leagueId === 'copa.libertadores' ? 'conmebol.libertadores' : leagueId;
+
+  for (const ev of events) {
+    const evMs = ev?.gameDate ? new Date(ev.gameDate).getTime() : NaN;
+    if (!Number.isFinite(evMs) || (Number.isFinite(kickoffMs) && evMs >= kickoffMs)) continue;
+    const evId = String(ev?.id || '').trim();
+    if (!evId) continue;
+    const slug = String(ev?.leagueSlug || ev?.league?.slug || defaultSlug).trim() || defaultSlug;
+    pastIds.push({ id: evId, leagueSlug: slug });
+    if (pastIds.length >= 5) break;
+  }
+
+  if (pastIds.length < 2) return {};
+
+  let cForSum = 0, cAgainstSum = 0, cCount = 0;
+  let fSum = 0, fCount = 0;
+  let cardsSum = 0, cardsCount = 0;
+  const now = Date.now();
+
+  await Promise.all(
+    pastIds.map(async ({ id, leagueSlug }) => {
+      const cacheKey = `${leagueSlug}_${id}`;
+      let parsed = espnPastEventStatsCache[cacheKey];
+      if (!parsed || now - parsed.timestamp >= ESPN_PAST_STATS_TTL_MS) {
+        try {
+          const res = await fetch(
+            `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/summary?event=${encodeURIComponent(id)}`
+          );
+          if (!res.ok) return;
+          const json = await res.json();
+          const boxTeams: any[] = Array.isArray(json?.boxscore?.teams) ? json.boxscore.teams : [];
+          if (boxTeams.length < 2) return;
+          const teams = boxTeams.map((bt: any) => {
+            const stats: any[] = Array.isArray(bt?.statistics) ? bt.statistics : [];
+            const yc = readBoxscoreStat(stats, ['yellowCards']);
+            const rc = readBoxscoreStat(stats, ['redCards']);
+            return {
+              id: String(bt?.team?.id || ''),
+              cornersFor: readBoxscoreStat(stats, ['wonCorners', 'corners']),
+              fouls: readBoxscoreStat(stats, ['foulsCommitted', 'fouls']),
+              cards: yc !== undefined || rc !== undefined ? (yc ?? 0) + (rc ?? 0) : undefined,
+            };
+          });
+          parsed = { timestamp: now, teams };
+          espnPastEventStatsCache[cacheKey] = parsed;
+        } catch {
+          return;
+        }
+      }
+
+      const mine = parsed.teams.find((t) => t.id === String(teamId));
+      const opp = parsed.teams.find((t) => t.id !== String(teamId));
+      if (!mine || !opp) return;
+
+      if (mine.cornersFor !== undefined && opp.cornersFor !== undefined) {
+        cForSum += mine.cornersFor;
+        cAgainstSum += opp.cornersFor;
+        cCount += 1;
+      }
+      if (mine.fouls !== undefined) {
+        fSum += mine.fouls;
+        fCount += 1;
+      }
+      if (mine.cards !== undefined) {
+        cardsSum += mine.cards;
+        cardsCount += 1;
+      }
+    })
+  );
+
+  return {
+    ...(cCount >= 2
+      ? {
+          cornersForAvg: Number((cForSum / cCount).toFixed(2)),
+          cornersAgainstAvg: Number((cAgainstSum / cCount).toFixed(2)),
+        }
+      : {}),
+    ...(fCount >= 2 ? { foulsAvg: Number((fSum / fCount).toFixed(2)) } : {}),
+    ...(cardsCount >= 2 ? { cardsAvg: Number((cardsSum / cardsCount).toFixed(2)) } : {}),
+  };
+}
+
 /**
  * Hidrata partidos PROGRAMADOS próximos (<= 48h) con datos reales pre-partido del endpoint público
  * /summary de ESPN: descanso real (restDays), racha real y porterías a cero de los últimos 5 juegos,
+ * promedios reales de córners/faltas/tarjetas de ambos equipos (mín. 2 partidos previos con boxscore),
  * árbitro oficial asignado y disponibilidad de alineaciones confirmadas.
- * Nunca rellena con valores falsos los campos que ESPN no provee (xG, lesiones, córners/tarjetas temporada).
+ * Nunca rellena con valores falsos los campos que ESPN no provee.
  */
 export async function hydrateUpcomingMatchesWithEspnSummary(
   matches: any[],
@@ -1247,9 +1366,13 @@ export async function hydrateUpcomingMatchesWithEspnSummary(
 
   if (summaryById.size === 0) return matches;
 
-  return matches.map((m) => {
+  const results: any[] = [];
+  for (const m of matches) {
     const summary = summaryById.get(m.id);
-    if (!summary) return m;
+    if (!summary) {
+      results.push(m);
+      continue;
+    }
 
     const kickoffMs = new Date(m.date).getTime();
     const lastFive: any[] = Array.isArray(summary.lastFiveGames) ? summary.lastFiveGames : [];
@@ -1258,16 +1381,16 @@ export async function hydrateUpcomingMatchesWithEspnSummary(
       lastFive.find((entry: any) => String(entry?.team?.id || '') === String(teamId)) ||
       lastFive[fallbackIndex];
 
-    const homeL5 = parseTeamLastFiveSummary(
-      findTeamLast5(m.homeTeam?.id, 0),
-      m.homeTeam?.id,
-      kickoffMs
-    );
-    const awayL5 = parseTeamLastFiveSummary(
-      findTeamLast5(m.awayTeam?.id, 1),
-      m.awayTeam?.id,
-      kickoffMs
-    );
+    const homeEntry = findTeamLast5(m.homeTeam?.id, 0);
+    const awayEntry = findTeamLast5(m.awayTeam?.id, 1);
+
+    const homeL5 = parseTeamLastFiveSummary(homeEntry, m.homeTeam?.id, kickoffMs);
+    const awayL5 = parseTeamLastFiveSummary(awayEntry, m.awayTeam?.id, kickoffMs);
+
+    const [homeBoxAvg, awayBoxAvg] = await Promise.all([
+      fetchRealTeamBoxscoreAverages(homeEntry, m.homeTeam?.id, m.leagueId, kickoffMs),
+      fetchRealTeamBoxscoreAverages(awayEntry, m.awayTeam?.id, m.leagueId, kickoffMs),
+    ]);
 
     const officialObj = summary?.gameInfo?.officials?.[0];
     const summaryRefName = officialObj?.displayName || officialObj?.fullName;
@@ -1282,7 +1405,21 @@ export async function hydrateUpcomingMatchesWithEspnSummary(
       (homeL5.restDays !== undefined && awayL5.restDays !== undefined)
     );
 
-    return {
+    const hasRealCornersStats = Boolean(
+      homeBoxAvg.cornersForAvg !== undefined &&
+      homeBoxAvg.cornersAgainstAvg !== undefined &&
+      awayBoxAvg.cornersForAvg !== undefined &&
+      awayBoxAvg.cornersAgainstAvg !== undefined
+    );
+
+    const hasRealCardsStats = Boolean(
+      homeBoxAvg.foulsAvg !== undefined &&
+      homeBoxAvg.cardsAvg !== undefined &&
+      awayBoxAvg.foulsAvg !== undefined &&
+      awayBoxAvg.cardsAvg !== undefined
+    );
+
+    results.push({
       ...m,
       refereeName: m.refereeName || summaryRefName || undefined,
       homeTeam: {
@@ -1291,6 +1428,10 @@ export async function hydrateUpcomingMatchesWithEspnSummary(
         ...(homeL5.cleanSheetsPct !== undefined ? { cleanSheetsPct: homeL5.cleanSheetsPct } : {}),
         ...(homeL5.recentGoalsForAvg !== undefined ? { recentGoalsForAvg: homeL5.recentGoalsForAvg } : {}),
         ...(homeL5.recentGoalsAgainstAvg !== undefined ? { recentGoalsAgainstAvg: homeL5.recentGoalsAgainstAvg } : {}),
+        ...(homeBoxAvg.cornersForAvg !== undefined ? { cornersForAvg: homeBoxAvg.cornersForAvg } : {}),
+        ...(homeBoxAvg.cornersAgainstAvg !== undefined ? { cornersAgainstAvg: homeBoxAvg.cornersAgainstAvg } : {}),
+        ...(homeBoxAvg.foulsAvg !== undefined ? { foulsAvg: homeBoxAvg.foulsAvg } : {}),
+        ...(homeBoxAvg.cardsAvg !== undefined ? { cardsAvg: homeBoxAvg.cardsAvg } : {}),
         ...(!m.homeTeam?.form && homeL5.form ? { form: homeL5.form } : {}),
       },
       awayTeam: {
@@ -1299,6 +1440,10 @@ export async function hydrateUpcomingMatchesWithEspnSummary(
         ...(awayL5.cleanSheetsPct !== undefined ? { cleanSheetsPct: awayL5.cleanSheetsPct } : {}),
         ...(awayL5.recentGoalsForAvg !== undefined ? { recentGoalsForAvg: awayL5.recentGoalsForAvg } : {}),
         ...(awayL5.recentGoalsAgainstAvg !== undefined ? { recentGoalsAgainstAvg: awayL5.recentGoalsAgainstAvg } : {}),
+        ...(awayBoxAvg.cornersForAvg !== undefined ? { cornersForAvg: awayBoxAvg.cornersForAvg } : {}),
+        ...(awayBoxAvg.cornersAgainstAvg !== undefined ? { cornersAgainstAvg: awayBoxAvg.cornersAgainstAvg } : {}),
+        ...(awayBoxAvg.foulsAvg !== undefined ? { foulsAvg: awayBoxAvg.foulsAvg } : {}),
+        ...(awayBoxAvg.cardsAvg !== undefined ? { cardsAvg: awayBoxAvg.cardsAvg } : {}),
         ...(!m.awayTeam?.form && awayL5.form ? { form: awayL5.form } : {}),
       },
       dataAvailability: {
@@ -1314,8 +1459,12 @@ export async function hydrateUpcomingMatchesWithEspnSummary(
         }),
         hasRecentGames,
         hasLineups: hasConfirmedLineups,
+        hasRealCornersStats,
+        hasRealCardsStats,
       },
-    };
-  });
+    });
+  }
+
+  return results;
 }
 

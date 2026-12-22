@@ -20,6 +20,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AuditLogEntry, EvaluatedMatch } from '../../types/football';
+import { classifyMarketCategory } from '../../context/FilterContext';
+import { isNonPnlSecondaryMarket } from '../../services/telegramNotifications';
 
 interface HistoryMemoryTabProps {
   evaluatedMatches: EvaluatedMatch[];
@@ -42,7 +44,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
   const [showConfirmReset, setShowConfirmReset] = useState<boolean>(false);
 
   const preMatchMatches = evaluatedMatches.filter(
-    (m) => m.predictionSource === 'pre_match_snapshot'
+    (m) => m.predictionSource === 'pre_match_snapshot' && !m.isSimulatedOdds
   );
   const excludedReconstructedCount = evaluatedMatches.length - preMatchMatches.length;
 
@@ -156,7 +158,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
           <div className="text-lg font-mono font-bold text-slate-100 mt-1">{preMatchMatches.length}</div>
           <div className="text-[10px] text-slate-500 mt-0.5">
             {excludedReconstructedCount > 0
-              ? `${excludedReconstructedCount} reconstruidos excluidos`
+              ? `${excludedReconstructedCount} reconstruidos/simulados excluidos`
               : 'Guardados antes del inicio'}
           </div>
         </div>
@@ -195,7 +197,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
               : 'border-transparent text-slate-500 hover:text-slate-300'
           }`}
         >
-          Partidos Evaluados Automáticamente ({evaluatedMatches.length})
+          Partidos Evaluados Automáticamente ({preMatchMatches.length})
         </button>
         <button
           onClick={() => setSubTab('audit')}
@@ -223,7 +225,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                Todos ({evaluatedMatches.length})
+                Todos ({preMatchMatches.length})
               </button>
               <button
                 onClick={() => setOutcomeFilter('acertado')}
@@ -233,7 +235,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                Acertados ({evaluatedMatches.filter((m) => m.status === 'acertado').length})
+                Acertados ({preMatchMatches.filter((m) => m.status === 'acertado').length})
               </button>
               <button
                 onClick={() => setOutcomeFilter('fallido')}
@@ -243,7 +245,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                Fallidos ({evaluatedMatches.filter((m) => m.status === 'fallido').length})
+                Fallidos ({preMatchMatches.filter((m) => m.status === 'fallido').length})
               </button>
             </div>
 
@@ -282,8 +284,9 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-mono">
                     {filteredMatches.map((m) => {
-                      const hasRealOdds = typeof m.odds === 'number' && Number.isFinite(m.odds) && m.odds > 1.01;
-                      const hasPnl = hasRealOdds && typeof m.profitOrLoss === 'number';
+                      const cat = m.marketCategory || classifyMarketCategory(m.pick, m.selectionName);
+                      const hasRealOdds = !m.isSimulatedOdds && typeof m.odds === 'number' && Number.isFinite(m.odds) && m.odds > 1.01;
+                      const hasPnl = !isNonPnlSecondaryMarket(cat) && hasRealOdds && typeof m.profitOrLoss === 'number';
                       return (
                         <tr key={m.id} className="hover:bg-slate-800/30">
                           <td className="py-2.5 px-3 font-sans">

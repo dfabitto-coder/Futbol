@@ -30,6 +30,11 @@ import {
   reconcileEvaluatedMatch,
   evaluateSingleSelectionOutcome,
 } from '../../services/api';
+import {
+  computeTelegramBenchmarkMetrics,
+  isExcludedLegacyRecord,
+  isNonPnlSecondaryMarket,
+} from '../../services/telegramNotifications';
 
 interface ModelLearningTabProps {
   weights: ModelWeights;
@@ -53,12 +58,12 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
   const [visibleCount, setVisibleCount] = useState<number>(15);
 
-  // 1. Reconciliamos únicamente predicciones guardadas ANTES del partido (excluye reconstruidas)
+  // 1. Reconciliamos únicamente predicciones guardadas ANTES del partido (excluye reconstruidas y cuotas simuladas)
   const reconciledMatches = useMemo(
     () =>
       deduplicateEvaluatedMatches(
         evaluatedMatches
-          .filter((m) => m.predictionSource === 'pre_match_snapshot')
+          .filter((m) => m.predictionSource === 'pre_match_snapshot' && !m.isSimulatedOdds)
           .map((m) => reconcileEvaluatedMatch(m, undefined, currency, activeProfile))
           .filter((m) => doesEvaluatedRecordPassGlobalFilters(m, undefined, activeProfile))
       ),
@@ -69,10 +74,11 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const wonCount = reconciledMatches.filter((m) => m.status === 'acertado').length;
   const lostCount = reconciledMatches.filter((m) => m.status === 'fallido').length;
   const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
-  const totalPnL = reconciledMatches.reduce(
-    (acc, curr) => acc + (typeof curr.odds === 'number' && curr.odds > 1.01 && typeof curr.profitOrLoss === 'number' ? curr.profitOrLoss : 0),
-    0
-  );
+  const totalPnL = reconciledMatches.reduce((acc, curr) => {
+    const cat = curr.marketCategory || classifyMarketCategory(curr.pick, curr.selectionName);
+    if (isNonPnlSecondaryMarket(cat) || curr.isSimulatedOdds) return acc;
+    return acc + (typeof curr.odds === 'number' && curr.odds > 1.01 && typeof curr.profitOrLoss === 'number' ? curr.profitOrLoss : 0);
+  }, 0);
 
   // 2. 🚨 AUDITORÍA FORENSE EN CALIENTE PARA TELEGRAM
   // Evaluamos el historial de Telegram aquí mismo, sin tocar el estado global de App.tsx
@@ -98,17 +104,20 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             ? tgRecord.marketCategory
             : classifyMarketCategory(tgRecord.pick, tgRecord.selectionName);
 
+        const isSecondaryNoPnl = isNonPnlSecondaryMarket(cat);
+
         const isMissingData =
           (cat === 'TARJETAS' && (actualCards === undefined || actualCards === 0)) ||
           (cat === 'CORNERS' && (actualCorners === undefined || actualCorners === 0));
 
         if (isMissingData) {
+          const { profitOrLoss: _dropPnl, ...rest } = tgRecord;
+          void _dropPnl;
           return {
-            ...tgRecord,
+            ...rest,
             marketCategory: cat,
             status: 'anulado',
             actualResult: 'Datos de ESPN incompletos (Anulado)',
-            profitOrLoss: 0,
           };
         }
 
@@ -123,9 +132,20 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         );
 
         const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-        const hasValidOdd = typeof tgRecord.odds === 'number' && Number.isFinite(tgRecord.odds) && tgRecord.odds > 1.01;
+        const hasValidOdd =
+          !isSecondaryNoPnl &&
+          !tgRecord.noOddsMode &&
+          typeof tgRecord.odds === 'number' &&
+          Number.isFinite(tgRecord.odds) &&
+          tgRecord.odds > 1.01;
         const stake = hasValidOdd && tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 0;
-        const newProfit = isVoid || !hasValidOdd || stake <= 0 ? 0 : won ? Math.round((tgRecord.odds - 1) * stake) : -stake;
+        const newProfit: number | undefined = !hasValidOdd
+          ? undefined
+          : isVoid || stake <= 0
+          ? 0
+          : won
+          ? Math.round((tgRecord.odds - 1) * stake)
+          : -stake;
 
         const formattedResult = formatActualResultDetail(
           tgRecord.pick,
@@ -135,25 +155,58 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
           tgRecord.matchName
         );
 
+        const { profitOrLoss: _prevPnl, ...baseTgRecord } = tgRecord;
+        void _prevPnl;
         return {
-          ...tgRecord,
+          ...baseTgRecord,
           marketCategory: cat,
           status: newStatus,
           actualResult: formattedResult,
-          profitOrLoss: newProfit,
+          ...(newProfit !== undefined ? { profitOrLoss: newProfit } : {}),
         };
       }
       return tgRecord;
     });
   }, [telegramHistory, evaluatedMatches]);
 
-  // 3. Métricas de Telegram basadas en la auditoría
-  const tgEvaluated = auditedTelegramHistory.filter(
-    (tg) => tg.status === 'ganado' || tg.status === 'perdido'
+  // 3. Métricas de Telegram excluyendo registros viejos con cuotas simuladas o reconstruidos
+  const visibleTelegramHistory = useMemo(
+    () =>
+      auditedTelegramHistory.filter((tg) => {
+        if (!tg || isExcludedLegacyRecord(tg)) return false;
+        const cat =
+          tg.marketCategory && tg.marketCategory !== 'OTROS' && tg.marketCategory !== 'OTRO'
+            ? tg.marketCategory
+            : classifyMarketCategory(tg.pick || '', tg.selectionName || '');
+        if (
+          isNonPnlSecondaryMarket(cat) &&
+          !tg.noOddsMode &&
+          typeof tg.odds === 'number' &&
+          Number.isFinite(tg.odds) &&
+          tg.odds > 1.01
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [auditedTelegramHistory]
   );
-  const tgWon = tgEvaluated.filter((tg) => tg.status === 'ganado').length;
-  const tgTotal = tgEvaluated.length;
-  const tgWinRate = tgTotal > 0 ? (tgWon / tgTotal) * 100 : 0;
+
+  const tgMetrics = useMemo(
+    () => computeTelegramBenchmarkMetrics(visibleTelegramHistory),
+    [visibleTelegramHistory]
+  );
+  const tgWon = tgMetrics.overall.wins;
+  const tgTotal = tgMetrics.overall.count;
+  const tgWinRate = tgMetrics.overall.hitRatePct;
+  const secondaryLineStats = useMemo(
+    () =>
+      Object.values(tgMetrics.byMarketLine).sort((a, b) => {
+        if (a.marketCategory !== b.marketCategory) return a.marketCategory.localeCompare(b.marketCategory);
+        return a.lineLabel.localeCompare(b.lineLabel);
+      }),
+    [tgMetrics.byMarketLine]
+  );
 
   const filteredHistory = reconciledMatches.filter((m) => {
     if (historyFilter === 'ACERTADOS' && m.status !== 'acertado') return false;
@@ -229,8 +282,8 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         </div>
       </div>
 
-      {/* 🚨 Rendimiento de Alertas de Telegram (Con Auditoría en Caliente) */}
-      {auditedTelegramHistory.length > 0 && (
+      {/* 🚨 Rendimiento de Alertas de Telegram (Solo ESPN • sin P&L en córners/tarjetas) */}
+      {visibleTelegramHistory.length > 0 && (
         <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/30 mb-6">
           <h3 className="font-bold text-sm text-indigo-900 dark:text-indigo-100 flex items-center gap-2 mb-3">
             <span>📱 Rendimiento de Alertas de Telegram</span>
@@ -252,25 +305,76 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
-            {auditedTelegramHistory.slice(0, 30).map((tg, i) => (
-              <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
-                <div>
-                  <div className="font-semibold">{tg.matchName}</div>
-                  <div className="text-slate-500">{tg.selectionName} @{tg.odds}</div>
-                  {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>}
-                </div>
-                <div className="text-right">
-                  <span className={`px-2 py-0.5 rounded font-bold uppercase ${
-                    tg.status === 'ganado' ? 'bg-emerald-100 text-emerald-700' : 
-                    tg.status === 'perdido' ? 'bg-rose-100 text-rose-700' : 
-                    'bg-slate-100 text-slate-500'
-                  }`}>
-                    {tg.status}
-                  </span>
-                </div>
+          {secondaryLineStats.length > 0 && (
+            <div className="mb-4 rounded-lg border border-indigo-100 dark:border-indigo-900/50 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="px-3 py-2 bg-indigo-100/60 dark:bg-indigo-900/30 text-[11px] font-bold uppercase tracking-wider text-indigo-800 dark:text-indigo-200">
+                Córners y Tarjetas (Solo ESPN • sin P&L)
               </div>
-            ))}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-[10px] uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-2 px-3">Mercado</th>
+                      <th className="py-2 px-3">Línea</th>
+                      <th className="py-2 px-3 font-mono text-center">Resueltos</th>
+                      <th className="py-2 px-3 font-mono text-right">% de acierto</th>
+                      <th className="py-2 px-3 font-mono text-right">Cuota de equilibrio</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
+                    {secondaryLineStats.map((ls) => (
+                      <tr key={`${ls.marketCategory}-${ls.lineLabel}`}>
+                        <td className="py-2 px-3 font-sans font-semibold text-slate-700 dark:text-slate-200">
+                          {ls.marketCategory === 'CORNERS' ? 'Córners' : 'Tarjetas'}
+                        </td>
+                        <td className="py-2 px-3 font-sans text-slate-600 dark:text-slate-300">
+                          {ls.lineLabel}
+                        </td>
+                        <td className="py-2 px-3 text-center text-slate-600 dark:text-slate-300">
+                          {ls.wins}/{ls.count}
+                          {ls.voids > 0 ? ` (${ls.voids} an.)` : ''}
+                        </td>
+                        <td className="py-2 px-3 text-right font-bold text-indigo-700 dark:text-indigo-300">
+                          {ls.count > 0 ? `${ls.hitRatePct.toFixed(1)}%` : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-bold text-slate-900 dark:text-white">
+                          {ls.breakEvenOdds !== null ? `@${ls.breakEvenOdds.toFixed(2)}` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
+            {visibleTelegramHistory.slice(0, 30).map((tg, i) => {
+              const hasRealOdds = !tg.noOddsMode && typeof tg.odds === 'number' && Number.isFinite(tg.odds) && tg.odds > 1.01;
+              return (
+                <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
+                  <div>
+                    <div className="font-semibold">{tg.matchName}</div>
+                    <div className="text-slate-500">
+                      {tg.selectionName}{' '}
+                      {hasRealOdds
+                        ? `@${tg.odds.toFixed(2)}`
+                        : `• sin cuota${typeof tg.modelProb === 'number' ? ` (${(tg.modelProb * 100).toFixed(1)}%)` : ''}${typeof tg.minOdds === 'number' ? ` • mín @${tg.minOdds.toFixed(2)}` : ''}`}
+                    </div>
+                    {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>}
+                  </div>
+                  <div className="text-right">
+                    <span className={`px-2 py-0.5 rounded font-bold uppercase ${
+                      tg.status === 'ganado' ? 'bg-emerald-100 text-emerald-700' : 
+                      tg.status === 'perdido' ? 'bg-rose-100 text-rose-700' : 
+                      'bg-slate-100 text-slate-500'
+                    }`}>
+                      {tg.status}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -464,7 +568,10 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                     </div>
                   </div>
 
-                  {typeof record.odds === 'number' && record.odds > 1.01 && typeof record.profitOrLoss === 'number' && (
+                  {!isNonPnlSecondaryMarket(record.marketCategory || classifyMarketCategory(record.pick, record.selectionName)) &&
+                    typeof record.odds === 'number' &&
+                    record.odds > 1.01 &&
+                    typeof record.profitOrLoss === 'number' && (
                     <div className="pt-1 flex items-center justify-between text-[11px] font-mono">
                       <span className="text-slate-500 dark:text-slate-400">
                         Stake invertido: <strong className="text-slate-800 dark:text-slate-200">{formatCurrency(record.stake ?? 0)}</strong>

@@ -9,6 +9,7 @@ import {
   computeTelegramBenchmarkMetrics,
   evaluateSmartQuotaSchedule,
   getDefaultNotificationConfig,
+  isNonPnlSecondaryMarket,
   NotificationScheduleConfig,
   PredictionSnapshot,
   sendTop2UpcomingToTelegram,
@@ -45,7 +46,23 @@ const SCHEDULE_KEY = `${MY_EMAIL}:telegram_schedule`;
 const USER_DATA_KEY = `${MY_EMAIL}:user_data`;
 const TELEGRAM_HISTORY_KEY = `${MY_EMAIL}:telegram_history`;
 const TELEGRAM_METRICS_KEY = `${MY_EMAIL}:telegram_metrics`;
-const PRE_MATCH_SNAPSHOTS_KEY = `${MY_EMAIL}:pre_match_snapshots`;
+const PRE_MATCH_SNAPSHOTS_KEY = `${MY_EMAIL}:pre_match_snapshots`; // Legado (solo lectura/migración, nunca se borra)
+const PRE_MATCH_SNAPSHOTS_INDEX_KEY = `${MY_EMAIL}:pre_match_snapshots:months`;
+const getSnapshotMonthKey = (yearMonth: string) => `${MY_EMAIL}:pre_match_snapshots:${yearMonth}`;
+
+function getSnapshotYearMonth(snap: { date?: string; capturedAt?: string }): string {
+  for (const raw of [snap.date, snap.capturedAt]) {
+    if (!raw) continue;
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      return `${y}-${m}`;
+    }
+  }
+  const now = new Date();
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
 
 const MIN_PROSPECTIVE_SAMPLES = 30;
 const MAX_STALE_CHALLENGER_SAMPLES = 60;
@@ -300,17 +317,76 @@ async function runCloudCron() {
   // =========================================================================
   // 3.5. GUARDAR INSTANTÁNEAS PRE-PARTIDO PROSPECTIVAS (ANTES DEL INICIO)
   // =========================================================================
-  let preMatchSnapshots: Record<string, PreMatchMatchSnapshot> = {};
+  const preMatchSnapshots: Record<string, PreMatchMatchSnapshot> = {};
+  const knownMonths = new Set<string>();
+  const dirtyMonths = new Set<string>();
+  let indexChanged = false;
+
+  // 1) Leer clave legada (sin borrarla ni sobrescribirla) para migración sin pérdida
+  const legacySnaps: Record<string, PreMatchMatchSnapshot> = {};
   try {
-    const savedSnaps = await redis.get<Record<string, PreMatchMatchSnapshot>>(PRE_MATCH_SNAPSHOTS_KEY);
-    if (savedSnaps && typeof savedSnaps === 'object') {
-      preMatchSnapshots = savedSnaps;
+    const savedLegacy = await redis.get<Record<string, PreMatchMatchSnapshot>>(PRE_MATCH_SNAPSHOTS_KEY);
+    if (savedLegacy && typeof savedLegacy === 'object') {
+      Object.assign(legacySnaps, savedLegacy);
     }
   } catch (err: any) {
-    console.warn('[Cloud Cron] Error leyendo pre_match_snapshots:', err?.message);
+    console.warn('[Cloud Cron] Error leyendo pre_match_snapshots legado:', err?.message);
   }
 
-  let snapshotsChanged = false;
+  // 2) Leer índice de meses y cargar cada clave mensual
+  try {
+    const savedMonths = await redis.get<string[]>(PRE_MATCH_SNAPSHOTS_INDEX_KEY);
+    if (Array.isArray(savedMonths)) {
+      for (const ym of savedMonths) {
+        if (typeof ym === 'string' && /^\d{4}-\d{2}$/.test(ym)) {
+          knownMonths.add(ym);
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Cloud Cron] Error leyendo índice mensual de pre_match_snapshots:', err?.message);
+  }
+
+  const shardMatchIds = new Set<string>();
+  for (const ym of Array.from(knownMonths)) {
+    try {
+      const shard = await redis.get<Record<string, PreMatchMatchSnapshot>>(getSnapshotMonthKey(ym));
+      if (shard && typeof shard === 'object') {
+        for (const [id, snap] of Object.entries(shard)) {
+          if (snap && typeof snap === 'object') {
+            preMatchSnapshots[id] = snap;
+            shardMatchIds.add(id);
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Cloud Cron] Error leyendo shard mensual ${ym}:`, err?.message);
+    }
+  }
+
+  // 3) Incorporar cualquier snapshot legado que aún no esté copiado en su shard mensual
+  for (const [id, snap] of Object.entries(legacySnaps)) {
+    if (!snap || typeof snap !== 'object') continue;
+    if (!shardMatchIds.has(id)) {
+      preMatchSnapshots[id] = snap;
+      const ym = getSnapshotYearMonth(snap);
+      if (!knownMonths.has(ym)) {
+        knownMonths.add(ym);
+        indexChanged = true;
+      }
+      dirtyMonths.add(ym);
+    }
+  }
+
+  const markSnapshotDirty = (snap: PreMatchMatchSnapshot) => {
+    const ym = getSnapshotYearMonth(snap);
+    if (!knownMonths.has(ym)) {
+      knownMonths.add(ym);
+      indexChanged = true;
+    }
+    dirtyMonths.add(ym);
+  };
+
   let userDataChanged = false;
   const nowMs = Date.now();
   const allowedLeaguesSet = new Set(activeProfile.selectedLeagues || []);
@@ -386,7 +462,7 @@ async function runCloudCron() {
         ...(m.dataAvailability ? { dataAvailability: m.dataAvailability } : {}),
         evaluatedOutOfSample: false,
       };
-      snapshotsChanged = true;
+      markSnapshotDirty(preMatchSnapshots[m.id]);
     } else if (!existingSnap.evaluatedOutOfSample) {
       // Antes del inicio: actualizar cuotas de cierre (para CLV real) y refrescar pronóstico solo si llegaron más datos reales (ej. alineaciones)
       existingSnap.closingPickOdds = { ...(existingSnap.closingPickOdds || {}), ...currentPickOdds };
@@ -417,7 +493,7 @@ async function runCloudCron() {
         existingSnap.dataAvailability = m.dataAvailability;
       }
       existingSnap.updatedAt = new Date().toISOString();
-      snapshotsChanged = true;
+      markSnapshotDirty(existingSnap);
     }
   }
 
@@ -538,7 +614,7 @@ async function runCloudCron() {
     snap.evaluatedOutOfSample = true;
     snap.evaluatedAt = new Date().toISOString();
     shadowTrainedMatchIds.add(snap.matchId);
-    snapshotsChanged = true;
+    markSnapshotDirty(snap);
     userDataChanged = true;
     prospectiveEvaluatedNow += 1;
   }
@@ -681,9 +757,21 @@ async function runCloudCron() {
     }
   }
 
-  // Las predicciones pre-partido se conservan de forma permanente (sin borrado a los 7 días).
-  if (snapshotsChanged) {
-    await redis.set(PRE_MATCH_SNAPSHOTS_KEY, JSON.stringify(preMatchSnapshots));
+  // Las predicciones pre-partido se conservan de forma permanente en claves por mes (sin borrar la clave legada).
+  if (dirtyMonths.size > 0) {
+    const byMonth = new Map<string, Record<string, PreMatchMatchSnapshot>>();
+    for (const ym of dirtyMonths) byMonth.set(ym, {});
+    for (const [id, snap] of Object.entries(preMatchSnapshots)) {
+      const ym = getSnapshotYearMonth(snap);
+      const bucket = byMonth.get(ym);
+      if (bucket) bucket[id] = snap;
+    }
+    for (const [ym, shard] of byMonth.entries()) {
+      await redis.set(getSnapshotMonthKey(ym), JSON.stringify(shard));
+    }
+  }
+  if (indexChanged || dirtyMonths.size > 0) {
+    await redis.set(PRE_MATCH_SNAPSHOTS_INDEX_KEY, JSON.stringify(Array.from(knownMonths).sort()));
   }
 
   // =========================================================================
@@ -744,14 +832,17 @@ async function runCloudCron() {
         (resolvedCategory === 'CORNERS' &&
           (actualCorners === undefined || actualCorners === null || actualCorners === 0));
 
+      const isSecondaryNoPnl = isNonPnlSecondaryMarket(resolvedCategory);
+
       if (isMissingData) {
         tgChanged = true;
+        const { profitOrLoss: _dropPnl, ...rest } = tgRecord;
+        void _dropPnl;
         return {
-          ...tgRecord,
+          ...rest,
           marketCategory: resolvedCategory,
           status: 'anulado',
           actualResult: 'Datos ESPN incompletos (Anulado)',
-          profitOrLoss: 0,
           resolvedAt: new Date().toISOString(),
         };
       }
@@ -767,15 +858,23 @@ async function runCloudCron() {
       );
 
       const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-      const hasValidOdd = typeof tgRecord.odds === 'number' && Number.isFinite(tgRecord.odds) && tgRecord.odds > 1.01;
+      const hasValidOdd =
+        !isSecondaryNoPnl &&
+        !tgRecord.noOddsMode &&
+        typeof tgRecord.odds === 'number' &&
+        Number.isFinite(tgRecord.odds) &&
+        tgRecord.odds > 1.01;
       const stake = hasValidOdd && tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 0;
-      const newProfit = isVoid || !hasValidOdd || stake <= 0
+      const newProfit: number | undefined = !hasValidOdd
+        ? undefined
+        : isVoid || stake <= 0
         ? 0
         : won
         ? Math.round((tgRecord.odds - 1) * stake)
         : -stake;
 
       const marketProb =
+        !isSecondaryNoPnl &&
         typeof tgRecord.marketFairProb === 'number' &&
         tgRecord.marketFairProb > 0 &&
         tgRecord.marketFairProb < 1
@@ -808,17 +907,18 @@ async function runCloudCron() {
           ? calculateBinaryLogLoss(marketProb, won)
           : undefined;
 
-      // CLV real si capturamos la cuota de cierre en pre_match_snapshots; si no, mantener estimado si existía
+      // CLV real solo si existe cuota real y cierre observado (nunca en modo "sin cuota" ni córners/tarjetas)
       const preSnap = preMatchSnapshots[tgRecord.matchId];
-      const closingOdds = preSnap?.closingPickOdds?.[tgRecord.pick];
+      const closingOdds = !isSecondaryNoPnl && !tgRecord.noOddsMode ? preSnap?.closingPickOdds?.[tgRecord.pick] : undefined;
       const clvPct =
         !isVoid &&
-        typeof tgRecord.odds === 'number' &&
-        tgRecord.odds > 1.01 &&
+        hasValidOdd &&
         typeof closingOdds === 'number' &&
         closingOdds > 1.01
           ? Number((((tgRecord.odds / closingOdds) - 1) * 100).toFixed(2))
-          : tgRecord.clvPct;
+          : !isSecondaryNoPnl && !tgRecord.noOddsMode
+          ? tgRecord.clvPct
+          : undefined;
 
       const formattedResult = formatActualResultDetail(
         tgRecord.pick,
@@ -856,13 +956,15 @@ async function runCloudCron() {
       }
 
       tgChanged = true;
+      const { profitOrLoss: _prevPnl, ...baseTgRecord } = tgRecord;
+      void _prevPnl;
       return {
-        ...tgRecord,
+        ...baseTgRecord,
         marketCategory: resolvedCategory,
         modelVersion: tgRecord.modelVersion || championWeights.version || DEFAULT_MODEL_WEIGHTS.version,
         status: newStatus,
         actualResult: formattedResult,
-        profitOrLoss: newProfit,
+        ...(newProfit !== undefined ? { profitOrLoss: newProfit } : {}),
         ...(brierScore !== undefined ? { brierScore } : {}),
         ...(baselineBrierScore !== undefined ? { baselineBrierScore } : {}),
         ...(marketBrierScore !== undefined ? { marketBrierScore } : {}),
@@ -959,19 +1061,22 @@ async function runCloudCron() {
         pick: pick.pick,
         matchName: pick.matchName,
         selectionName: pick.selectionName,
-        odds: pick.odds,
-        edgePct: pick.edgePct,
+        ...(pick.odds !== undefined ? { odds: pick.odds } : {}),
+        ...(pick.edgePct !== undefined ? { edgePct: pick.edgePct } : {}),
+        ...(pick.noOddsMode ? { noOddsMode: true } : {}),
+        ...(pick.minOdds !== undefined ? { minOdds: pick.minOdds } : {}),
+        ...(pick.marketLine ? { marketLine: pick.marketLine } : {}),
         marketCategory: pick.marketCategory,
         modelProb: pick.modelProb,
         ...(pick.baselineProb !== undefined ? { baselineProb: pick.baselineProb } : {}),
         ...(pick.candidateProb !== undefined ? { candidateProb: pick.candidateProb } : {}),
-        impliedProb: pick.impliedProb,
+        ...(pick.impliedProb !== undefined ? { impliedProb: pick.impliedProb } : {}),
         ...(pick.marketFairProb !== undefined ? { marketFairProb: pick.marketFairProb } : {}),
         ...(pick.clvEstimatedPct !== undefined ? { clvEstimatedPct: pick.clvEstimatedPct } : {}),
         modelVersion: pick.modelVersion,
         leagueName: pick.leagueName,
-        bookmaker: pick.bookmaker,
-        stake: pick.stake,
+        ...(pick.bookmaker !== undefined ? { bookmaker: pick.bookmaker } : {}),
+        ...(pick.stake !== undefined ? { stake: pick.stake } : {}),
         date: pick.date,
         usedFactors: pick.usedFactors,
         weightsSnapshot: pick.weightsSnapshot,

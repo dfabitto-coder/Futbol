@@ -442,18 +442,14 @@ export function reconcileEvaluatedMatch(
   currency: string = 'COP',
   activeProfile?: SearchProfile
 ): EvaluatedMatch {
-  const bestUniqueSig = freshMatch ? getFilteredMatchSignals(freshMatch, activeProfile)[0] : undefined;
+  void activeProfile;
 
-  const effectivePick = bestUniqueSig?.pick ?? rec.pick ?? '1';
-  const effectiveSelectionName = bestUniqueSig?.selectionName ?? rec.selectionName ?? '';
-  const rawOdds = bestUniqueSig?.bestOdds ?? rec.odds;
-  const hasRealOdds = typeof rawOdds === 'number' && Number.isFinite(rawOdds) && rawOdds > 1.01;
-  const effectiveOdds = hasRealOdds ? rawOdds : undefined;
-  const rawBookmaker = bestUniqueSig?.bookmaker ?? rec.bookmaker;
-  const effectiveBookmaker = hasRealOdds && rawBookmaker ? rawBookmaker : undefined;
-  const effectiveModelProb = bestUniqueSig?.modelProb ?? rec.modelProb;
-  const effectiveImpliedProb = hasRealOdds ? (bestUniqueSig?.impliedProb ?? rec.impliedProb) : undefined;
-  const effectiveEdgePct = hasRealOdds ? (bestUniqueSig?.edgePct ?? rec.edgePct) : undefined;
+  // Nunca reemplazar pick, selección, cuota, casa, probabilidad, edge ni stake guardados.
+  // Solo calificar rec.pick contra el resultado real disponible.
+  const effectivePick = rec.pick;
+  const effectiveSelectionName = rec.selectionName;
+  const hasRealOdds =
+    typeof rec.odds === 'number' && Number.isFinite(rec.odds) && rec.odds > 1.01;
 
   const scoreStr =
     freshMatch && freshMatch.homeScore !== undefined && freshMatch.awayScore !== undefined
@@ -516,25 +512,19 @@ export function reconcileEvaluatedMatch(
     marketCategory = evalResult.marketCategory;
   }
 
+  const isSecondaryNoPnl = marketCategory === 'CORNERS' || marketCategory === 'TARJETAS';
   const isCOP = (currency || 'COP').toUpperCase() === 'COP';
-  let stake: number | undefined = undefined;
   let profitOrLoss: number | undefined = undefined;
 
-  if (hasRealOdds && effectiveOdds !== undefined) {
-    const baseStake =
-      bestUniqueSig?.recommendedStake && bestUniqueSig.recommendedStake > 0
-        ? bestUniqueSig.recommendedStake
-        : rec.stake && rec.stake > 0
-        ? rec.stake
-        : 0;
-    if (baseStake > 0) {
-      if (isCOP && baseStake < 1000) stake = Math.round(baseStake * 1000);
-      else if (!isCOP && baseStake >= 1000) stake = Number((baseStake / 1000).toFixed(2));
-      else stake = isCOP ? Math.round(baseStake) : Number(baseStake.toFixed(2));
-
-      const rawProfit = isVoid ? 0 : won ? stake * (effectiveOdds - 1) : -stake;
-      profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
-    }
+  if (
+    !isSecondaryNoPnl &&
+    hasRealOdds &&
+    rec.odds !== undefined &&
+    typeof rec.stake === 'number' &&
+    rec.stake > 0
+  ) {
+    const rawProfit = isVoid ? 0 : won ? rec.stake * (rec.odds - 1) : -rec.stake;
+    profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
   }
   const status: 'acertado' | 'fallido' | 'anulado' = isVoid ? 'anulado' : won ? 'acertado' : 'fallido';
 
@@ -545,7 +535,7 @@ export function reconcileEvaluatedMatch(
   const allMarketEvaluations = evaluateAllMarketsForMatch(
     rec,
     freshMatch,
-    stake ?? 0,
+    rec.stake ?? 0,
     isCOP,
     homeGoals,
     awayGoals,
@@ -555,17 +545,12 @@ export function reconcileEvaluatedMatch(
     matchStats
   );
 
+  const { profitOrLoss: _prevPnl, ...baseRec } = rec;
+  void _prevPnl;
+
   return {
-    ...rec,
-    pick: effectivePick,
-    selectionName: effectiveSelectionName,
-    ...(hasRealOdds && effectiveOdds !== undefined ? { odds: effectiveOdds } : { odds: undefined }),
-    ...(hasRealOdds && effectiveBookmaker ? { bookmaker: effectiveBookmaker } : { bookmaker: undefined }),
-    modelProb: effectiveModelProb,
-    ...(hasRealOdds && effectiveImpliedProb !== undefined ? { impliedProb: effectiveImpliedProb } : { impliedProb: undefined }),
-    ...(hasRealOdds && effectiveEdgePct !== undefined ? { edgePct: effectiveEdgePct } : { edgePct: undefined }),
-    ...(stake !== undefined ? { stake } : { stake: undefined }),
-    ...(profitOrLoss !== undefined ? { profitOrLoss } : { profitOrLoss: undefined }),
+    ...baseRec,
+    ...(profitOrLoss !== undefined ? { profitOrLoss } : {}),
     actualScore: scoreStr,
     actualOutcome,
     status,

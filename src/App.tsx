@@ -426,7 +426,7 @@ export function App() {
             (rec: EvaluatedMatch) =>
               !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, initialDismissed, initialResetAt)
           )
-          .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr, initialProfile))
+          .map((rec: EvaluatedMatch) => reconcileEvaluatedMatch(rec, undefined, savedCurr))
       );
     } catch {
       return [];
@@ -523,7 +523,7 @@ export function App() {
                         )
                     )
                     .map((rec) =>
-                      reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP', cloudProfile)
+                      reconcileEvaluatedMatch(rec, undefined, cloudData.bankroll?.currency || 'COP')
                     )
                 )
               );
@@ -650,7 +650,7 @@ export function App() {
             (rec) =>
               !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, currentDismissed, currentResetAt)
           )
-          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency))
       );
 
       const eligibleForAutoEval = data.filter(
@@ -772,7 +772,7 @@ export function App() {
             (rec) =>
               !isRecordDismissedByReset(rec.matchId, rec.matchName, rec.date, dismissedMatchIds, historyResetAt)
           )
-          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency, activeProfile))
+          .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), bankroll.currency))
       );
 
       const eligibleMatches = espnEnriched.filter(

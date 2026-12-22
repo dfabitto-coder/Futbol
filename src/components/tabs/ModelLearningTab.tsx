@@ -57,6 +57,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [showWeights, setShowWeights] = useState<boolean>(false);
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
   const [visibleCount, setVisibleCount] = useState<number>(15);
+  const [tgPeriodFilter, setTgPeriodFilter] = useState<'ALL' | 'SINCE_2026_12_23'>('ALL');
 
   // 1. Reconciliamos únicamente predicciones guardadas ANTES del partido (excluye reconstruidas y cuotas simuladas)
   const reconciledMatches = useMemo(
@@ -64,7 +65,7 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
       deduplicateEvaluatedMatches(
         evaluatedMatches
           .filter((m) => m.predictionSource === 'pre_match_snapshot' && !m.isSimulatedOdds)
-          .map((m) => reconcileEvaluatedMatch(m, undefined, currency, activeProfile))
+          .map((m) => reconcileEvaluatedMatch(m, undefined, currency))
           .filter((m) => doesEvaluatedRecordPassGlobalFilters(m, undefined, activeProfile))
       ),
     [evaluatedMatches, currency, activeProfile]
@@ -192,13 +193,40 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
     [auditedTelegramHistory]
   );
 
-  const tgMetrics = useMemo(
-    () => computeTelegramBenchmarkMetrics(visibleTelegramHistory),
+  const TG_CUTOFF_DATE = '2026-12-23';
+  const getTelegramDateKey = (tg: any): string => {
+    const raw = tg?.sentAt || tg?.date;
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return String(raw).slice(0, 10);
+    return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+  };
+
+  const tgSinceCutoffCount = useMemo(
+    () => visibleTelegramHistory.filter((tg) => getTelegramDateKey(tg) >= TG_CUTOFF_DATE).length,
     [visibleTelegramHistory]
+  );
+
+  const filteredTelegramHistory = useMemo(
+    () =>
+      tgPeriodFilter === 'SINCE_2026_12_23'
+        ? visibleTelegramHistory.filter((tg) => getTelegramDateKey(tg) >= TG_CUTOFF_DATE)
+        : visibleTelegramHistory,
+    [visibleTelegramHistory, tgPeriodFilter]
+  );
+
+  const tgMetrics = useMemo(
+    () => computeTelegramBenchmarkMetrics(filteredTelegramHistory),
+    [filteredTelegramHistory]
   );
   const tgWon = tgMetrics.overall.wins;
   const tgTotal = tgMetrics.overall.count;
   const tgWinRate = tgMetrics.overall.hitRatePct;
+  const marketStats = useMemo(
+    () =>
+      Object.entries(tgMetrics.byMarket).sort(([a], [b]) => a.localeCompare(b)),
+    [tgMetrics.byMarket]
+  );
   const secondaryLineStats = useMemo(
     () =>
       Object.values(tgMetrics.byMarketLine).sort((a, b) => {
@@ -285,14 +313,40 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
       {/* 🚨 Rendimiento de Alertas de Telegram (Solo ESPN • sin P&L en córners/tarjetas) */}
       {visibleTelegramHistory.length > 0 && (
         <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/30 mb-6">
-          <h3 className="font-bold text-sm text-indigo-900 dark:text-indigo-100 flex items-center gap-2 mb-3">
-            <span>📱 Rendimiento de Alertas de Telegram</span>
-          </h3>
-          
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="font-bold text-sm text-indigo-900 dark:text-indigo-100 flex items-center gap-2">
+              <span>📱 Rendimiento de Alertas de Telegram</span>
+            </h3>
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setTgPeriodFilter('ALL')}
+                className={`px-2.5 py-1 rounded-lg font-medium border cursor-pointer transition ${
+                  tgPeriodFilter === 'ALL'
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-indigo-200 dark:border-indigo-800'
+                }`}
+              >
+                Todo ({visibleTelegramHistory.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTgPeriodFilter('SINCE_2026_12_23')}
+                className={`px-2.5 py-1 rounded-lg font-medium border cursor-pointer transition ${
+                  tgPeriodFilter === 'SINCE_2026_12_23'
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-indigo-200 dark:border-indigo-800'
+                }`}
+              >
+                Desde 2026-12-23 ({tgSinceCutoffCount})
+              </button>
+            </div>
+          </div>
+
           <div className="mb-4">
             <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-indigo-900/50 shadow-sm flex items-center justify-between">
               <div className="text-[11px] uppercase tracking-wider font-bold text-indigo-500 dark:text-indigo-400">
-                Tasa de Acierto
+                Tasa de Acierto {tgPeriodFilter === 'SINCE_2026_12_23' ? '(Desde 2026-12-23)' : ''}
               </div>
               <div className="flex items-baseline gap-2">
                 <div className="text-lg font-mono font-bold text-indigo-900 dark:text-white">
@@ -304,6 +358,54 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
               </div>
             </div>
           </div>
+
+          {marketStats.length > 0 && (
+            <div className="mb-4 rounded-lg border border-indigo-100 dark:border-indigo-900/50 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="px-3 py-2 bg-indigo-100/60 dark:bg-indigo-900/30 text-[11px] font-bold uppercase tracking-wider text-indigo-800 dark:text-indigo-200">
+                Por mercado {tgPeriodFilter === 'SINCE_2026_12_23' ? '(Desde 2026-12-23)' : '(Todo el historial válido)'}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-[10px] uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-2 px-3">Mercado</th>
+                      <th className="py-2 px-3 font-mono text-center">Resueltos</th>
+                      <th className="py-2 px-3 font-mono text-right">% de acierto</th>
+                      <th className="py-2 px-3 font-mono text-right">Cuota de equilibrio</th>
+                      <th className="py-2 px-3 font-mono text-right">P&L / ROI</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
+                    {marketStats.map(([mkt, st]) => {
+                      const isSecondary = isNonPnlSecondaryMarket(mkt);
+                      const breakEven = st.count > 0 && st.wins > 0 ? (1 / (st.wins / st.count)).toFixed(2) : null;
+                      return (
+                        <tr key={mkt}>
+                          <td className="py-2 px-3 font-sans font-semibold text-slate-700 dark:text-slate-200">
+                            {mkt}
+                          </td>
+                          <td className="py-2 px-3 text-center text-slate-600 dark:text-slate-300">
+                            {st.wins}/{st.count}
+                          </td>
+                          <td className="py-2 px-3 text-right font-bold text-indigo-700 dark:text-indigo-300">
+                            {st.count > 0 ? `${st.hitRatePct.toFixed(1)}%` : '—'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-bold text-slate-900 dark:text-white">
+                            {breakEven !== null ? `@${breakEven}` : '—'}
+                          </td>
+                          <td className="py-2 px-3 text-right text-slate-500">
+                            {isSecondary || st.totalStaked <= 0
+                              ? 'sin P&L'
+                              : `${formatCurrency(st.totalPnl, { showSign: true })} (${st.roiPct.toFixed(1)}%)`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {secondaryLineStats.length > 0 && (
             <div className="mb-4 rounded-lg border border-indigo-100 dark:border-indigo-900/50 bg-white dark:bg-slate-900 overflow-hidden">
@@ -348,34 +450,40 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
             </div>
           )}
 
-          <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
-            {visibleTelegramHistory.slice(0, 30).map((tg, i) => {
-              const hasRealOdds = !tg.noOddsMode && typeof tg.odds === 'number' && Number.isFinite(tg.odds) && tg.odds > 1.01;
-              return (
-                <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
-                  <div>
-                    <div className="font-semibold">{tg.matchName}</div>
-                    <div className="text-slate-500">
-                      {tg.selectionName}{' '}
-                      {hasRealOdds
-                        ? `@${tg.odds.toFixed(2)}`
-                        : `• sin cuota${typeof tg.modelProb === 'number' ? ` (${(tg.modelProb * 100).toFixed(1)}%)` : ''}${typeof tg.minOdds === 'number' ? ` • mín @${tg.minOdds.toFixed(2)}` : ''}`}
+          {filteredTelegramHistory.length === 0 ? (
+            <div className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500">
+              No hay picks de Telegram desde {TG_CUTOFF_DATE} todavía.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-2">
+              {filteredTelegramHistory.slice(0, 30).map((tg, i) => {
+                const hasRealOdds = !tg.noOddsMode && typeof tg.odds === 'number' && Number.isFinite(tg.odds) && tg.odds > 1.01;
+                return (
+                  <div key={tg.id || i} className="flex justify-between items-center text-xs p-2 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800">
+                    <div>
+                      <div className="font-semibold">{tg.matchName}</div>
+                      <div className="text-slate-500">
+                        {tg.selectionName}{' '}
+                        {hasRealOdds
+                          ? `@${tg.odds.toFixed(2)}`
+                          : `• sin cuota${typeof tg.modelProb === 'number' ? ` (${(tg.modelProb * 100).toFixed(1)}%)` : ''}${typeof tg.minOdds === 'number' ? ` • mín @${tg.minOdds.toFixed(2)}` : ''}`}
+                      </div>
+                      {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>}
                     </div>
-                    {tg.actualResult && <div className="text-[10px] text-slate-400">{tg.actualResult}</div>}
+                    <div className="text-right">
+                      <span className={`px-2 py-0.5 rounded font-bold uppercase ${
+                        tg.status === 'ganado' ? 'bg-emerald-100 text-emerald-700' : 
+                        tg.status === 'perdido' ? 'bg-rose-100 text-rose-700' : 
+                        'bg-slate-100 text-slate-500'
+                      }`}>
+                        {tg.status}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <span className={`px-2 py-0.5 rounded font-bold uppercase ${
-                      tg.status === 'ganado' ? 'bg-emerald-100 text-emerald-700' : 
-                      tg.status === 'perdido' ? 'bg-rose-100 text-rose-700' : 
-                      'bg-slate-100 text-slate-500'
-                    }`}>
-                      {tg.status}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

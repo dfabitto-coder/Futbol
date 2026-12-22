@@ -1238,7 +1238,7 @@ async function fetchRealTeamBoxscoreAverages(
     if (pastIds.length >= 5) break;
   }
 
-  if (pastIds.length < 2) return {};
+  if (pastIds.length < 3) return {};
 
   let cForSum = 0, cAgainstSum = 0, cCount = 0;
   let fSum = 0, fCount = 0;
@@ -1297,21 +1297,21 @@ async function fetchRealTeamBoxscoreAverages(
   );
 
   return {
-    ...(cCount >= 2
+    ...(cCount >= 3
       ? {
           cornersForAvg: Number((cForSum / cCount).toFixed(2)),
           cornersAgainstAvg: Number((cAgainstSum / cCount).toFixed(2)),
         }
       : {}),
-    ...(fCount >= 2 ? { foulsAvg: Number((fSum / fCount).toFixed(2)) } : {}),
-    ...(cardsCount >= 2 ? { cardsAvg: Number((cardsSum / cardsCount).toFixed(2)) } : {}),
+    ...(fCount >= 3 ? { foulsAvg: Number((fSum / fCount).toFixed(2)) } : {}),
+    ...(cardsCount >= 3 ? { cardsAvg: Number((cardsSum / cardsCount).toFixed(2)) } : {}),
   };
 }
 
 /**
  * Hidrata partidos PROGRAMADOS próximos (<= 48h) con datos reales pre-partido del endpoint público
  * /summary de ESPN: descanso real (restDays), racha real y porterías a cero de los últimos 5 juegos,
- * promedios reales de córners/faltas/tarjetas de ambos equipos (mín. 2 partidos previos con boxscore),
+ * promedios reales de córners/faltas/tarjetas de ambos equipos (mín. 3 partidos previos con boxscore),
  * árbitro oficial asignado y disponibilidad de alineaciones confirmadas.
  * Nunca rellena con valores falsos los campos que ESPN no provee.
  */

@@ -977,16 +977,59 @@ export async function sendTop2UpcomingToTelegram(params: {
     return baseB * weightB - baseA * weightA;
   });
 
-  // Top 2: elegir los 2 mejores picks válidos tras filtros, conservando deduplicación de riesgos equivalentes
-  const topPicks: typeof greenCandidates = [];
-  const seenRiskKeys = new Set<string>();
+  const getSameMatchRiskFamily = (
+    signal: ValueEdgeSignal
+  ): 'RESULTADO' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'OTRO' => {
+    const cat = classifyMarketCategory(signal.pick, signal.selectionName);
+    if (cat === '1X2' || cat === 'HANDICAP') return 'RESULTADO';
+    if (cat === 'GOLES') return 'GOLES';
+    if (cat === 'CORNERS') return 'CORNERS';
+    if (cat === 'TARJETAS') return 'TARJETAS';
+    return 'OTRO';
+  };
 
-  for (const candidate of greenCandidates) {
-    const riskKey = `${candidate.match.id}_${getRiskEquivalenceKey(candidate.signal.pick)}`;
-    if (seenRiskKeys.has(riskKey)) continue;
-    seenRiskKeys.add(riskKey);
-    topPicks.push(candidate);
-    if (topPicks.length >= 2) break;
+  const areSameMatchPicksCorrelated = (a: ValueEdgeSignal, b: ValueEdgeSignal): boolean => {
+    if (getRiskEquivalenceKey(a.pick) === getRiskEquivalenceKey(b.pick)) return true;
+    const famA = getSameMatchRiskFamily(a);
+    const famB = getSameMatchRiskFamily(b);
+    if (famA === famB) return true;
+    // Portería a cero correlaciona fuertemente con resultado/hándicap del partido
+    if (
+      ((a.pick === 'CleanSheet_Home' || a.pick === 'CleanSheet_Away') && famB === 'RESULTADO') ||
+      ((b.pick === 'CleanSheet_Home' || b.pick === 'CleanSheet_Away') && famA === 'RESULTADO')
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  // Top 2:
+  // 1) Conservar siempre el pick válido verde de mayor prioridad.
+  // 2) Para el segundo, priorizar otro partido válido que pase los filtros.
+  // 3) Solo repetir partido si el mercado es realmente distinto y no correlacionado.
+  // 4) Si no existe otro pick válido compatible, enviar solo uno.
+  const topPicks: typeof greenCandidates = [];
+
+  if (greenCandidates.length > 0) {
+    const firstPick = greenCandidates[0];
+    topPicks.push(firstPick);
+
+    const otherMatchPick = greenCandidates.find(
+      (candidate) => candidate.match.id !== firstPick.match.id
+    );
+
+    if (otherMatchPick) {
+      topPicks.push(otherMatchPick);
+    } else {
+      const sameMatchDistinctPick = greenCandidates.find(
+        (candidate) =>
+          candidate.match.id === firstPick.match.id &&
+          !areSameMatchPicksCorrelated(firstPick.signal, candidate.signal)
+      );
+      if (sameMatchDistinctPick) {
+        topPicks.push(sameMatchDistinctPick);
+      }
+    }
   }
 
   if (topPicks.length === 0) {

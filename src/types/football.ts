@@ -84,10 +84,10 @@ export interface TeamStats {
 }
 
 export interface BookmakerOdds {
-  bookmaker: 'Pinnacle' | 'Bet365' | 'DraftKings' | 'FanDuel' | '1xBet' | 'BetMGM' | 'Unibet' | string;
-  home: number;
-  draw: number;
-  away: number;
+  bookmaker: string;
+  home?: number;
+  draw?: number;
+  away?: number;
   over25?: number;
   under25?: number;
   bttsYes?: number;
@@ -99,21 +99,27 @@ export interface BookmakerOdds {
   closingDraw?: number;
   closingAway?: number;
   lastUpdated?: string;
+  isEspnOdds?: boolean;
+  isLiveOddsApi?: boolean;
 }
 
 export interface MarketAnalysis {
-  consensusHome: number;
-  consensusDraw: number;
-  consensusAway: number;
-  consensusOver25: number;
-  consensusUnder25: number;
-  bestHome: { odds: number; bookmaker: string };
-  bestDraw: { odds: number; bookmaker: string };
-  bestAway: { odds: number; bookmaker: string };
-  bestOver25: { odds: number; bookmaker: string };
-  bestUnder25: { odds: number; bookmaker: string };
-  
-  // Pinnacle Fair Devigged Odds
+  oddsAvailable: boolean;
+  has1X2Odds: boolean;
+  hasOverUnder25Odds: boolean;
+  statusMessage?: string;
+  consensusHome?: number;
+  consensusDraw?: number;
+  consensusAway?: number;
+  consensusOver25?: number;
+  consensusUnder25?: number;
+  bestHome?: { odds: number; bookmaker: string };
+  bestDraw?: { odds: number; bookmaker: string };
+  bestAway?: { odds: number; bookmaker: string };
+  bestOver25?: { odds: number; bookmaker: string };
+  bestUnder25?: { odds: number; bookmaker: string };
+
+  // Pinnacle Fair Devigged Odds (solo si existe cuota real de Pinnacle)
   pinnacleRaw?: { home: number; draw: number; away: number; over25?: number; under25?: number };
   pinnacleMarginPct?: number;
   pinnacleFairHome?: number;
@@ -366,21 +372,22 @@ export interface EvaluatedMatch {
   date: string;
   evaluatedAt: string;
   modelVersion: string;
+  predictionSource?: 'pre_match_snapshot' | 'reconstructed_post_match';
   pick: BetPick;
   selectionName: string;
-  odds: number;
-  bookmaker: string;
+  odds?: number;
+  bookmaker?: string;
   modelProb: number;
-  impliedProb: number;
-  edgePct: number;
+  impliedProb?: number;
+  edgePct?: number;
   actualScore: string;
   actualOutcome: '1' | 'X' | '2';
   status: 'acertado' | 'fallido' | 'anulado';
   brierScore: number;
   logLoss: number;
-  clvPct: number;
-  stake: number;
-  profitOrLoss: number;
+  clvPct?: number;
+  stake?: number;
+  profitOrLoss?: number;
   usedFactors: QuantitativeFactors;
   marketCategory?: '1X2' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'HANDICAP' | 'OTRO';
   actualResultDetail?: string;

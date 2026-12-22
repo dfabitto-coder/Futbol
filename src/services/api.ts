@@ -446,11 +446,14 @@ export function reconcileEvaluatedMatch(
 
   const effectivePick = bestUniqueSig?.pick ?? rec.pick ?? '1';
   const effectiveSelectionName = bestUniqueSig?.selectionName ?? rec.selectionName ?? '';
-  const effectiveOdds = bestUniqueSig?.bestOdds ?? rec.odds ?? 1.95;
-  const effectiveBookmaker = bestUniqueSig?.bookmaker ?? rec.bookmaker ?? 'Pinnacle';
+  const rawOdds = bestUniqueSig?.bestOdds ?? rec.odds;
+  const hasRealOdds = typeof rawOdds === 'number' && Number.isFinite(rawOdds) && rawOdds > 1.01;
+  const effectiveOdds = hasRealOdds ? rawOdds : undefined;
+  const rawBookmaker = bestUniqueSig?.bookmaker ?? rec.bookmaker;
+  const effectiveBookmaker = hasRealOdds && rawBookmaker ? rawBookmaker : undefined;
   const effectiveModelProb = bestUniqueSig?.modelProb ?? rec.modelProb;
-  const effectiveImpliedProb = bestUniqueSig?.impliedProb ?? rec.impliedProb;
-  const effectiveEdgePct = bestUniqueSig?.edgePct ?? rec.edgePct;
+  const effectiveImpliedProb = hasRealOdds ? (bestUniqueSig?.impliedProb ?? rec.impliedProb) : undefined;
+  const effectiveEdgePct = hasRealOdds ? (bestUniqueSig?.edgePct ?? rec.edgePct) : undefined;
 
   const scoreStr =
     freshMatch && freshMatch.homeScore !== undefined && freshMatch.awayScore !== undefined
@@ -514,27 +517,35 @@ export function reconcileEvaluatedMatch(
   }
 
   const isCOP = (currency || 'COP').toUpperCase() === 'COP';
-  const baseStake = bestUniqueSig?.recommendedStake && bestUniqueSig.recommendedStake > 0
-      ? bestUniqueSig.recommendedStake
-      : rec.stake && rec.stake > 0 ? rec.stake : isCOP ? 30000 : 30;
+  let stake: number | undefined = undefined;
+  let profitOrLoss: number | undefined = undefined;
 
-  let stake = baseStake;
-  if (isCOP && baseStake < 1000) stake = Math.round(baseStake * 1000);
-  else if (!isCOP && baseStake >= 1000) stake = Number((baseStake / 1000).toFixed(2));
-  else stake = isCOP ? Math.round(baseStake) : Number(baseStake.toFixed(2));
+  if (hasRealOdds && effectiveOdds !== undefined) {
+    const baseStake =
+      bestUniqueSig?.recommendedStake && bestUniqueSig.recommendedStake > 0
+        ? bestUniqueSig.recommendedStake
+        : rec.stake && rec.stake > 0
+        ? rec.stake
+        : 0;
+    if (baseStake > 0) {
+      if (isCOP && baseStake < 1000) stake = Math.round(baseStake * 1000);
+      else if (!isCOP && baseStake >= 1000) stake = Number((baseStake / 1000).toFixed(2));
+      else stake = isCOP ? Math.round(baseStake) : Number(baseStake.toFixed(2));
 
-  const rawProfit = isVoid ? 0 : won ? stake * (effectiveOdds - 1) : -stake;
-  const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
+      const rawProfit = isVoid ? 0 : won ? stake * (effectiveOdds - 1) : -stake;
+      profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
+    }
+  }
   const status: 'acertado' | 'fallido' | 'anulado' = isVoid ? 'anulado' : won ? 'acertado' : 'fallido';
 
-  const actualResultDetail = isMissingData 
+  const actualResultDetail = isMissingData
     ? 'Datos estadísticos incompletos en ESPN (Anulado)'
     : formatActualResultDetail(effectivePick, effectiveSelectionName, scoreStr, matchStats, rec.matchName);
 
   const allMarketEvaluations = evaluateAllMarketsForMatch(
     rec,
     freshMatch,
-    stake,
+    stake ?? 0,
     isCOP,
     homeGoals,
     awayGoals,
@@ -548,16 +559,16 @@ export function reconcileEvaluatedMatch(
     ...rec,
     pick: effectivePick,
     selectionName: effectiveSelectionName,
-    odds: effectiveOdds,
-    bookmaker: effectiveBookmaker,
+    ...(hasRealOdds && effectiveOdds !== undefined ? { odds: effectiveOdds } : { odds: undefined }),
+    ...(hasRealOdds && effectiveBookmaker ? { bookmaker: effectiveBookmaker } : { bookmaker: undefined }),
     modelProb: effectiveModelProb,
-    impliedProb: effectiveImpliedProb,
-    edgePct: effectiveEdgePct,
-    stake,
+    ...(hasRealOdds && effectiveImpliedProb !== undefined ? { impliedProb: effectiveImpliedProb } : { impliedProb: undefined }),
+    ...(hasRealOdds && effectiveEdgePct !== undefined ? { edgePct: effectiveEdgePct } : { edgePct: undefined }),
+    ...(stake !== undefined ? { stake } : { stake: undefined }),
+    ...(profitOrLoss !== undefined ? { profitOrLoss } : { profitOrLoss: undefined }),
     actualScore: scoreStr,
     actualOutcome,
     status,
-    profitOrLoss,
     marketCategory,
     matchStats,
     actualResultDetail,
@@ -573,7 +584,7 @@ export function deduplicateEvaluatedMatches(records: EvaluatedMatch[]): Evaluate
   for (const rec of records) {
     const key = rec.matchId || rec.matchName;
     const existing = byMatchKey.get(key);
-    if (!existing || rec.edgePct > existing.edgePct) {
+    if (!existing || (rec.edgePct ?? -Infinity) > (existing.edgePct ?? -Infinity)) {
       byMatchKey.set(key, rec);
     }
   }
@@ -884,20 +895,32 @@ export function evaluateFinishedMatchesAutomatically(
   currentWeights: ModelWeights,
   bankroll: BankrollSettings,
   activeProfile?: SearchProfile,
-  skipCalibrationMatchIds?: Set<string>
+  skipCalibrationMatchIds?: Set<string>,
+  preMatchSnapshots?: Record<string, any>
 ): {
   newEvaluations: EvaluatedMatch[];
   updatedWeights: ModelWeights;
   newVersionRecord?: ModelVersionRecord;
   newAuditLogs: AuditLogEntry[];
 } {
+  // Solo se registran en historial predicciones guardadas ANTES del partido.
+  // Si no hay instantáneas pre-partido, no se reconstruye ningún registro post-partido.
+  if (!preMatchSnapshots || Object.keys(preMatchSnapshots).length === 0) {
+    return {
+      newEvaluations: [],
+      updatedWeights: currentWeights,
+      newAuditLogs: [],
+    };
+  }
+
   const existingIds = new Set(currentEvaluated.map((e) => e.matchId));
   const finishedMatches = matches.filter(
     (m) =>
       m.status === 'finished' &&
       m.homeScore !== undefined &&
       m.awayScore !== undefined &&
-      !existingIds.has(m.id)
+      !existingIds.has(m.id) &&
+      Boolean(preMatchSnapshots[m.id]?.championSnapshot)
   );
 
   if (finishedMatches.length === 0) {
@@ -909,51 +932,65 @@ export function evaluateFinishedMatchesAutomatically(
   }
 
   const newEvaluations: EvaluatedMatch[] = [];
-  let runningWeights = { ...currentWeights };
-  let allDeltas: Record<string, { from: number; to: number }> = {};
+  const runningWeights = { ...currentWeights };
   const auditLogs: AuditLogEntry[] = [];
 
   for (const m of finishedMatches) {
+    const snap = preMatchSnapshots[m.id];
+    const champSnap = snap.championSnapshot;
     const homeGoals = m.homeScore ?? 0;
     const awayGoals = m.awayScore ?? 0;
     const actualScore = `${homeGoals}-${awayGoals}`;
     const actualOutcome: '1' | 'X' | '2' =
       homeGoals > awayGoals ? '1' : homeGoals === awayGoals ? 'X' : '2';
 
-    const brierScore = calculateBrierScore(
-      {
-        p1: m.prediction.homeProb,
-        pX: m.prediction.drawProb,
-        p2: m.prediction.awayProb,
-      },
-      actualOutcome
-    );
+    const p1 = champSnap.homeProb;
+    const pX = champSnap.drawProb;
+    const p2 = champSnap.awayProb;
 
-    const logLoss = calculateLogLoss(
-      {
-        p1: m.prediction.homeProb,
-        pX: m.prediction.drawProb,
-        p2: m.prediction.awayProb,
-      },
-      actualOutcome
-    );
+    const brierScore = calculateBrierScore({ p1, pX, p2 }, actualOutcome);
+    const logLoss = calculateLogLoss({ p1, pX, p2 }, actualOutcome);
 
-    // CORRECCIÓN 3: Filtrar estrictamente los picks del partido contra los filtros globales activos.
-    // Si el partido NO tiene ningún pick que cumpla cuotas, mercados seleccionados, probabilidad mínima,
-    // Cap de +10% Edge y la regla anti-empates, NO se guarda en el Historial.
-    const validSignals = getFilteredMatchSignals(m, activeProfile);
-    const sig = validSignals[0];
-    if (!sig || !doesSignalPassGlobalFilters(sig, m, activeProfile)) {
-      continue;
-    }
+    // Determinar la selección pre-partido de mayor probabilidad entre 1/X/2 (evitando empate si favorito > 60%)
+    const options: Array<{ pick: BetPick; label: string; prob: number }> = [
+      { pick: '1' as BetPick, label: m.homeTeam.name, prob: p1 },
+      ...(p1 <= 0.6 && p2 <= 0.6 ? [{ pick: 'X' as BetPick, label: 'Empate', prob: pX }] : []),
+      { pick: '2' as BetPick, label: m.awayTeam.name, prob: p2 },
+    ].sort((a, b) => b.prob - a.prob);
 
-    const pick = sig.pick;
+    const bestPick = options[0];
+    const pick = bestPick.pick;
+    const selectionLabel = bestPick.label;
+    const modelProb = bestPick.prob;
+
+    // Solo usar cuota real guardada antes del partido (nunca inventar cuota ni casa)
+    const savedClosingOdd = snap.closingPickOdds?.[pick];
+    const savedOpeningOdd = snap.openingPickOdds?.[pick];
+    const realOddCandidate =
+      typeof savedOpeningOdd === 'number' && savedOpeningOdd > 1.01
+        ? savedOpeningOdd
+        : typeof savedClosingOdd === 'number' && savedClosingOdd > 1.01
+        ? savedClosingOdd
+        : undefined;
+
+    const hasRealOdds = realOddCandidate !== undefined;
+    const impliedProb = hasRealOdds ? 1 / realOddCandidate : undefined;
+    const edgePct = hasRealOdds ? Number(((modelProb - (impliedProb as number)) * 100).toFixed(2)) : undefined;
+    const clvPct =
+      hasRealOdds &&
+      typeof savedClosingOdd === 'number' &&
+      savedClosingOdd > 1.01 &&
+      typeof savedOpeningOdd === 'number' &&
+      savedOpeningOdd > 1.01
+        ? Number((((savedOpeningOdd / savedClosingOdd) - 1) * 100).toFixed(2))
+        : undefined;
+
     const realCorners = m.matchStats?.totalCorners;
     const realCards = m.matchStats?.totalCards;
 
     const evalOutcome = evaluateSingleSelectionOutcome(
       pick,
-      sig.selectionName,
+      selectionLabel,
       `${m.homeTeam.name} vs ${m.awayTeam.name}`,
       homeGoals,
       awayGoals,
@@ -964,15 +1001,6 @@ export function evaluateFinishedMatchesAutomatically(
     const isVoid = evalOutcome.isVoid;
     const marketCategory = evalOutcome.marketCategory;
 
-    const stake = sig?.recommendedStake || (bankroll.totalBankroll * 0.01);
-    const odds = sig?.bestOdds || 1.95;
-    const isCOP = (bankroll.currency || 'COP').toUpperCase() === 'COP';
-    const rawProfit = isVoid ? 0 : won ? stake * (odds - 1) : -stake;
-    const profitOrLoss = isCOP ? Math.round(rawProfit) : Number(rawProfit.toFixed(2));
-
-    // Estimate CLV
-    const clvPct = sig?.clvEstimatedPct || 0;
-
     const matchStats = {
       homeGoals,
       awayGoals,
@@ -982,45 +1010,39 @@ export function evaluateFinishedMatchesAutomatically(
       ...(m.matchStats || {}),
     };
 
-    const selectionLabel = sig?.selectionName || `${m.homeTeam.name} (1)`;
     const initialRecord: EvaluatedMatch = {
       id: `eval_${m.id}_${Date.now()}`,
       matchId: m.id,
-      matchName: `${m.homeTeam.name} vs ${m.awayTeam.name}`,
-      leagueName: m.leagueName,
-      date: m.date,
+      matchName: snap.matchName || `${m.homeTeam.name} vs ${m.awayTeam.name}`,
+      leagueName: snap.leagueName || m.leagueName,
+      date: snap.date || m.date,
       evaluatedAt: new Date().toISOString(),
-      modelVersion: runningWeights.version || CURRENT_MODEL_VERSION,
+      modelVersion: snap.championVersion || runningWeights.version || CURRENT_MODEL_VERSION,
+      predictionSource: 'pre_match_snapshot',
       pick,
       selectionName: selectionLabel,
-      odds,
-      bookmaker: sig?.bookmaker || 'Pinnacle',
-      modelProb: sig?.modelProb || m.prediction.homeProb,
-      impliedProb: sig?.impliedProb || 0.5,
-      edgePct: sig?.edgePct || 0,
+      ...(hasRealOdds ? { odds: realOddCandidate } : {}),
+      modelProb,
+      ...(impliedProb !== undefined ? { impliedProb } : {}),
+      ...(edgePct !== undefined ? { edgePct } : {}),
+      ...(clvPct !== undefined ? { clvPct } : {}),
       actualScore,
       actualOutcome,
       status: isVoid ? 'anulado' : won ? 'acertado' : 'fallido',
       brierScore,
       logLoss,
-      clvPct,
-      stake,
-      profitOrLoss,
-      usedFactors: m.prediction.factors,
+      usedFactors: snap.usedFactors || m.prediction.factors,
       marketCategory,
-      actualResultDetail: '',
+      actualResultDetail: formatActualResultDetail(pick, selectionLabel, actualScore, matchStats, m.homeTeam.name + ' vs ' + m.awayTeam.name),
       matchStats,
     };
 
-    const evalRecord = reconcileEvaluatedMatch(initialRecord, m, bankroll.currency, activeProfile);
-    newEvaluations.push(evalRecord);
+    newEvaluations.push(initialRecord);
     existingIds.add(m.id);
 
-    // IMPORTANTE: No se calibran pesos aquí porque estos partidos terminados se reconstruyeron
-    // con estadísticas/tablas post-partido (lookahead leakage). La calibración ocurre
-    // únicamente sobre instantáneas pre-partido guardadas antes del pitazo inicial.
+    void activeProfile;
+    void bankroll;
     void skipCalibrationMatchIds;
-    void allDeltas;
   }
 
   return {

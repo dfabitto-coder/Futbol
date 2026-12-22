@@ -131,11 +131,18 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({ weights }) => {
   const won = backtestRecords.filter((r) => r.status === 'acertado').length;
   const hitRate = total > 0 ? (won / total) * 100 : 0;
   const totalStaked = total * 25.0;
-  const netProfit = backtestRecords.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
+  const netProfit = backtestRecords.reduce(
+    (acc, curr) => acc + (typeof curr.profitOrLoss === 'number' ? curr.profitOrLoss : 0),
+    0
+  );
   const roi = totalStaked > 0 ? (netProfit / totalStaked) * 100 : 0;
   const avgBrier = total > 0 ? backtestRecords.reduce((acc, curr) => acc + curr.brierScore, 0) / total : 0;
   const avgLogLoss = total > 0 ? backtestRecords.reduce((acc, curr) => acc + curr.logLoss, 0) / total : 0;
-  const avgClv = total > 0 ? backtestRecords.reduce((acc, curr) => acc + curr.clvPct, 0) / total : 0;
+  const clvRecords = backtestRecords.filter((curr) => typeof curr.clvPct === 'number' && Number.isFinite(curr.clvPct));
+  const avgClv =
+    clvRecords.length > 0
+      ? clvRecords.reduce((acc, curr) => acc + (curr.clvPct as number), 0) / clvRecords.length
+      : 0;
 
   return (
     <div className="space-y-4 text-xs text-slate-200">
@@ -254,47 +261,55 @@ export const BacktestingTab: React.FC<BacktestingTabProps> = ({ weights }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
-                {backtestRecords.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-800/30">
-                    <td className="py-2.5 px-3 font-sans font-medium text-slate-200">
-                      {r.matchName}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-400 text-[11px]">
-                      {new Date(r.date).toLocaleDateString([], { month: 'numeric', day: 'numeric' })}
-                    </td>
-                    <td className="py-2.5 px-3 font-sans text-white">
-                      {r.selectionName}
-                    </td>
-                    <td className="py-2.5 px-3 font-bold text-slate-200">
-                      {r.odds.toFixed(2)}
-                    </td>
-                    <td className="py-2.5 px-3 text-center text-slate-300">
-                      {(r.modelProb * 100).toFixed(0)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-center text-emerald-400">
-                      +{r.edgePct.toFixed(1)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-bold text-white">
-                      {r.actualScore}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-sans">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          r.status === 'acertado'
-                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                            : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                        }`}
-                      >
-                        {r.status === 'acertado' ? 'ACERTADO' : 'FALLIDO'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-bold">
-                      <span className={r.profitOrLoss >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                        {r.profitOrLoss >= 0 ? '+' : ''}{r.profitOrLoss.toFixed(1)} u.
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {backtestRecords.map((r) => {
+                  const hasRealOdds = typeof r.odds === 'number' && Number.isFinite(r.odds) && r.odds > 1.01;
+                  const hasPnl = hasRealOdds && typeof r.profitOrLoss === 'number';
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-800/30">
+                      <td className="py-2.5 px-3 font-sans font-medium text-slate-200">
+                        {r.matchName}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-400 text-[11px]">
+                        {new Date(r.date).toLocaleDateString([], { month: 'numeric', day: 'numeric' })}
+                      </td>
+                      <td className="py-2.5 px-3 font-sans text-white">
+                        {r.selectionName}
+                      </td>
+                      <td className="py-2.5 px-3 font-bold text-slate-200">
+                        {hasRealOdds ? r.odds!.toFixed(2) : 'sin cuota'}
+                      </td>
+                      <td className="py-2.5 px-3 text-center text-slate-300">
+                        {(r.modelProb * 100).toFixed(0)}%
+                      </td>
+                      <td className="py-2.5 px-3 text-center text-emerald-400">
+                        {hasRealOdds && typeof r.edgePct === 'number' ? `+${r.edgePct.toFixed(1)}%` : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-bold text-white">
+                        {r.actualScore}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-sans">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            r.status === 'acertado'
+                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                          }`}
+                        >
+                          {r.status === 'acertado' ? 'ACERTADO' : 'FALLIDO'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold">
+                        {hasPnl ? (
+                          <span className={r.profitOrLoss! >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                            {r.profitOrLoss! >= 0 ? '+' : ''}{r.profitOrLoss!.toFixed(1)} u.
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 font-normal">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

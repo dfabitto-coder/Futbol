@@ -614,6 +614,20 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                         ⚠️ Cuota de referencia internacional. Verificar cuota local (ej. Betplay). Si la cuota local es menor a <strong className="font-mono">@{topTl.fairOdds}</strong>, el valor desaparece.
                       </div>
                     </div>
+                  ) : !m.marketAnalysis?.oddsAvailable ? (
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700">
+                          sin cuota
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                          Prob. modelo: <strong>1</strong> {(m.prediction.homeProb * 100).toFixed(0)}% •{' '}
+                          <strong>X</strong> {(m.prediction.drawProb * 100).toFixed(0)}% •{' '}
+                          <strong>2</strong> {(m.prediction.awayProb * 100).toFixed(0)}% •{' '}
+                          <strong>O/U 2.5</strong> {(m.prediction.over25Prob * 100).toFixed(0)}% / {(m.prediction.under25Prob * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                    </div>
                   ) : (
                     <span className="text-[11px] text-slate-400">
                       Sin pronóstico dentro del rango de seguridad
@@ -650,7 +664,9 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                           🚩 Córners (Poisson 10P)
                         </div>
                         <div className="text-slate-700 dark:text-slate-300 mt-0.5">
-                          Media λ={m.prediction.expectedCorners ?? 9.5} ({m.homeTeam.cornersForAvg ?? 4.8} + {m.awayTeam.cornersForAvg ?? 4.4})
+                          {m.prediction.expectedCorners !== undefined
+                            ? `Media λ=${m.prediction.expectedCorners} (${m.homeTeam.cornersForAvg ?? 'N/D'} + ${m.awayTeam.cornersForAvg ?? 'N/D'})`
+                            : 'Sin datos suficientes'}
                         </div>
                       </div>
                       <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
@@ -658,7 +674,9 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
                           🟨 Tarjetas (Binomial Neg.)
                         </div>
                         <div className="text-slate-700 dark:text-slate-300 mt-0.5">
-                          Media μ={m.prediction.expectedCards ?? 4.3} (Árbitro: {m.refereeCardsAvg ?? 4.2}/p)
+                          {m.prediction.expectedCards !== undefined
+                            ? `Media μ=${m.prediction.expectedCards} (Árbitro: ${m.refereeCardsAvg ?? 'N/D'}/p)`
+                            : 'Sin datos suficientes'}
                         </div>
                       </div>
                     </div>

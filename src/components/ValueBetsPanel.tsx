@@ -286,7 +286,7 @@ export const ValueBetsPanel: React.FC<ValueBetsPanelProps> = ({
                           )}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          Margen: {match.marketAnalysis.pinnacleMarginPct?.toFixed(1) || '2.2'}%
+                          Margen: {match.marketAnalysis.pinnacleMarginPct !== undefined ? `${match.marketAnalysis.pinnacleMarginPct.toFixed(1)}%` : 'N/D'}
                         </div>
                       </td>
 

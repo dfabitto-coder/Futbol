@@ -192,6 +192,12 @@ export function doesSignalPassGlobalFilters(
   profile?: SearchProfile
 ): boolean {
   if (!signal) return false;
+  if (typeof signal.bestOdds !== 'number' || !Number.isFinite(signal.bestOdds) || signal.bestOdds <= 1.01) {
+    return false;
+  }
+  if (!signal.bookmaker || !signal.bookmaker.trim()) {
+    return false;
+  }
 
   const homeProb = match.prediction?.homeProb ?? 0;
   const awayProb = match.prediction?.awayProb ?? 0;
@@ -254,6 +260,7 @@ export function doesEvaluatedRecordPassGlobalFilters(
 ): boolean {
   if (!rec) return false;
 
+  const hasRealOdds = typeof rec.odds === 'number' && Number.isFinite(rec.odds) && rec.odds > 1.01;
   const homeProb = match?.prediction?.homeProb ?? 0;
   const awayProb = match?.prediction?.awayProb ?? 0;
 
@@ -261,13 +268,13 @@ export function doesEvaluatedRecordPassGlobalFilters(
   if (
     isAsymmetricDrawPick(rec.pick, homeProb, awayProb, rec.selectionName) ||
     ((rec.pick === 'X' || (rec.selectionName || '').toLowerCase().includes('empate')) &&
-      (rec.odds > 3.8 || rec.modelProb < 0.35))
+      ((hasRealOdds && (rec.odds as number) > 3.8) || rec.modelProb < 0.35))
   ) {
     return false;
   }
 
-  // Cap de Edge +10.0%
-  if (rec.edgePct > 10.0 || rec.edgePct < 0) {
+  // Cap de Edge +10.0% (solo si hay cuota real y edge calculado)
+  if (hasRealOdds && typeof rec.edgePct === 'number' && (rec.edgePct > 10.0 || rec.edgePct < 0)) {
     return false;
   }
 
@@ -278,11 +285,13 @@ export function doesEvaluatedRecordPassGlobalFilters(
     return false;
   }
 
-  // Rango de cuotas
-  const minOdds = profile.minOdds ?? 1.20;
-  const maxOdds = profile.maxOdds ?? 5.50;
-  if (rec.odds < minOdds - 1e-6 || rec.odds > maxOdds + 1e-6) {
-    return false;
+  // Rango de cuotas (solo aplica si hay cuota real)
+  if (hasRealOdds) {
+    const minOdds = profile.minOdds ?? 1.20;
+    const maxOdds = profile.maxOdds ?? 5.50;
+    if ((rec.odds as number) < minOdds - 1e-6 || (rec.odds as number) > maxOdds + 1e-6) {
+      return false;
+    }
   }
 
   // Probabilidad mínima
@@ -296,13 +305,15 @@ export function doesEvaluatedRecordPassGlobalFilters(
     return false;
   }
 
-  // Edge mínimo
-  const minEdge =
-    profile.filterObjective === 'PROBABILITY'
-      ? Math.min(profile.minEdge ?? 0, 1.0)
-      : profile.minEdge ?? 0;
-  if (rec.edgePct < minEdge - 1e-6) {
-    return false;
+  // Edge mínimo (solo si hay cuota real y edge)
+  if (hasRealOdds && typeof rec.edgePct === 'number') {
+    const minEdge =
+      profile.filterObjective === 'PROBABILITY'
+        ? Math.min(profile.minEdge ?? 0, 1.0)
+        : profile.minEdge ?? 0;
+    if (rec.edgePct < minEdge - 1e-6) {
+      return false;
+    }
   }
 
   return true;

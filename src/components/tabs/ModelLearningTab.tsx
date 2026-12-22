@@ -53,11 +53,12 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
   const [visibleCount, setVisibleCount] = useState<number>(15);
 
-  // 1. Reconciliamos el historial general
+  // 1. Reconciliamos únicamente predicciones guardadas ANTES del partido (excluye reconstruidas)
   const reconciledMatches = useMemo(
     () =>
       deduplicateEvaluatedMatches(
         evaluatedMatches
+          .filter((m) => m.predictionSource === 'pre_match_snapshot')
           .map((m) => reconcileEvaluatedMatch(m, undefined, currency, activeProfile))
           .filter((m) => doesEvaluatedRecordPassGlobalFilters(m, undefined, activeProfile))
       ),
@@ -68,7 +69,10 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
   const wonCount = reconciledMatches.filter((m) => m.status === 'acertado').length;
   const lostCount = reconciledMatches.filter((m) => m.status === 'fallido').length;
   const hitRate = totalEvaluated > 0 ? (wonCount / totalEvaluated) * 100 : 0;
-  const totalPnL = reconciledMatches.reduce((acc, curr) => acc + curr.profitOrLoss, 0);
+  const totalPnL = reconciledMatches.reduce(
+    (acc, curr) => acc + (typeof curr.odds === 'number' && curr.odds > 1.01 && typeof curr.profitOrLoss === 'number' ? curr.profitOrLoss : 0),
+    0
+  );
 
   // 2. 🚨 AUDITORÍA FORENSE EN CALIENTE PARA TELEGRAM
   // Evaluamos el historial de Telegram aquí mismo, sin tocar el estado global de App.tsx
@@ -119,8 +123,9 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
         );
 
         const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-        const stake = tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 1500;
-        const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
+        const hasValidOdd = typeof tgRecord.odds === 'number' && Number.isFinite(tgRecord.odds) && tgRecord.odds > 1.01;
+        const stake = hasValidOdd && tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 0;
+        const newProfit = isVoid || !hasValidOdd || stake <= 0 ? 0 : won ? Math.round((tgRecord.odds - 1) * stake) : -stake;
 
         const formattedResult = formatActualResultDetail(
           tgRecord.pick,
@@ -440,9 +445,15 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                       <span className="font-bold text-slate-900 dark:text-white">
                         {record.selectionName}
                       </span>
-                      <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
-                        @{record.odds.toFixed(2)}
-                      </span>
+                      {typeof record.odds === 'number' && record.odds > 1.01 ? (
+                        <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                          @{record.odds.toFixed(2)}
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500">
+                          sin cuota ({(record.modelProb * 100).toFixed(0)}%)
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center sm:justify-end gap-1.5">
@@ -453,20 +464,22 @@ export const ModelLearningTab: React.FC<ModelLearningTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-1 flex items-center justify-between text-[11px] font-mono">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Stake invertido: <strong className="text-slate-800 dark:text-slate-200">{formatCurrency(record.stake)}</strong>
-                    </span>
-                    <span
-                      className={`font-bold ${
-                        record.profitOrLoss >= 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      Retorno: {formatCurrency(record.profitOrLoss, { showSign: true })}
-                    </span>
-                  </div>
+                  {typeof record.odds === 'number' && record.odds > 1.01 && typeof record.profitOrLoss === 'number' && (
+                    <div className="pt-1 flex items-center justify-between text-[11px] font-mono">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Stake invertido: <strong className="text-slate-800 dark:text-slate-200">{formatCurrency(record.stake ?? 0)}</strong>
+                      </span>
+                      <span
+                        className={`font-bold ${
+                          record.profitOrLoss >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        Retorno: {formatCurrency(record.profitOrLoss, { showSign: true })}
+                      </span>
+                    </div>
+                  )}
                 </div>
               );
             })}

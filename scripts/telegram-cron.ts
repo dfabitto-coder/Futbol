@@ -50,7 +50,6 @@ const PRE_MATCH_SNAPSHOTS_KEY = `${MY_EMAIL}:pre_match_snapshots`;
 const MIN_PROSPECTIVE_SAMPLES = 30;
 const MAX_STALE_CHALLENGER_SAMPLES = 60;
 const MIN_BRIER_IMPROVEMENT = 0.002;
-const SNAPSHOT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface PreMatchMatchSnapshot {
   matchId: string;
@@ -144,6 +143,7 @@ function buildSnapshotFromInference(
 
 function extractPickOddsMap(match: Match): Record<string, number> {
   const oddsMap: Record<string, number> = {};
+  if (!match.marketAnalysis?.oddsAvailable) return oddsMap;
   for (const sig of match.prediction?.allSignals || []) {
     if (sig?.pick && typeof sig.bestOdds === 'number' && sig.bestOdds > 1.01) {
       oddsMap[sig.pick] = sig.bestOdds;
@@ -681,15 +681,7 @@ async function runCloudCron() {
     }
   }
 
-  // Limpiar instantáneas de más de 7 días para mantener Redis liviano
-  for (const [id, snap] of Object.entries(preMatchSnapshots)) {
-    const snapDateMs = new Date(snap.date || snap.capturedAt).getTime();
-    if (Number.isFinite(snapDateMs) && nowMs - snapDateMs > SNAPSHOT_RETENTION_MS) {
-      delete preMatchSnapshots[id];
-      snapshotsChanged = true;
-    }
-  }
-
+  // Las predicciones pre-partido se conservan de forma permanente (sin borrado a los 7 días).
   if (snapshotsChanged) {
     await redis.set(PRE_MATCH_SNAPSHOTS_KEY, JSON.stringify(preMatchSnapshots));
   }
@@ -775,8 +767,13 @@ async function runCloudCron() {
       );
 
       const newStatus = isVoid ? 'anulado' : won ? 'ganado' : 'perdido';
-      const stake = tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 1500;
-      const newProfit = isVoid ? 0 : won ? Math.round(((tgRecord.odds || 1.95) - 1) * stake) : -stake;
+      const hasValidOdd = typeof tgRecord.odds === 'number' && Number.isFinite(tgRecord.odds) && tgRecord.odds > 1.01;
+      const stake = hasValidOdd && tgRecord.stake && tgRecord.stake > 0 ? tgRecord.stake : 0;
+      const newProfit = isVoid || !hasValidOdd || stake <= 0
+        ? 0
+        : won
+        ? Math.round((tgRecord.odds - 1) * stake)
+        : -stake;
 
       const marketProb =
         typeof tgRecord.marketFairProb === 'number' &&
@@ -891,14 +888,16 @@ async function runCloudCron() {
     }
   }
 
-  // 4.5 EVALUAR TERMINADOS PARA HISTORIAL DE LA APP (Solo registro visual; NO calibra pesos post-partido)
+  // 4.5 EVALUAR TERMINADOS PARA HISTORIAL DE LA APP (Solo predicciones guardadas antes del partido)
   const previousRecords = userData.records || [];
   const autoEval = evaluateFinishedMatchesAutomatically(
     enrichedMatches,
     previousRecords,
     championWeights,
     bankroll,
-    activeProfile
+    activeProfile,
+    undefined,
+    preMatchSnapshots
   );
 
   if (autoEval.newEvaluations.length > 0) {

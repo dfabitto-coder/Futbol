@@ -279,9 +279,13 @@ export function selectTopUpcomingValuePicks(
       continue;
     }
 
+    if (!m.marketAnalysis?.oddsAvailable) continue;
+
     const validSignals = getFilteredMatchSignals(m, activeProfile);
     for (const sig of validSignals) {
       if (!isCoreMarketForTopValor(sig.pick)) continue;
+      if (typeof sig.bestOdds !== 'number' || !Number.isFinite(sig.bestOdds) || sig.bestOdds <= 1.01) continue;
+      if (!sig.bookmaker || !sig.bookmaker.trim()) continue;
       allCandidates.push({ match: m, signal: sig });
     }
   }
@@ -718,13 +722,16 @@ export function computeTelegramBenchmarkMetrics(telegramHistory: any[]): Telegra
     const isLoss = rec.status === 'perdido' || rec.status === 'fallido';
     if (!isWin && !isLoss) continue;
 
-    const stake = rec.stake && rec.stake > 0 ? rec.stake : 1500;
+    const hasValidOdds = typeof rec.odds === 'number' && Number.isFinite(rec.odds) && rec.odds > 1.01;
+    const stake = hasValidOdds && rec.stake && rec.stake > 0 ? rec.stake : 0;
     const pnl =
       typeof rec.profitOrLoss === 'number'
         ? rec.profitOrLoss
-        : isWin
-        ? Math.round(((rec.odds || 1.95) - 1) * stake)
-        : -stake;
+        : hasValidOdds && stake > 0
+        ? isWin
+          ? Math.round((rec.odds - 1) * stake)
+          : -stake
+        : 0;
 
     const brier =
       typeof rec.brierScore === 'number'
@@ -977,37 +984,10 @@ export async function sendTop2UpcomingToTelegram(params: {
     return baseB * weightB - baseA * weightA;
   });
 
-  const getSameMatchRiskFamily = (
-    signal: ValueEdgeSignal
-  ): 'RESULTADO' | 'GOLES' | 'CORNERS' | 'TARJETAS' | 'OTRO' => {
-    const cat = classifyMarketCategory(signal.pick, signal.selectionName);
-    if (cat === '1X2' || cat === 'HANDICAP') return 'RESULTADO';
-    if (cat === 'GOLES') return 'GOLES';
-    if (cat === 'CORNERS') return 'CORNERS';
-    if (cat === 'TARJETAS') return 'TARJETAS';
-    return 'OTRO';
-  };
-
-  const areSameMatchPicksCorrelated = (a: ValueEdgeSignal, b: ValueEdgeSignal): boolean => {
-    if (getRiskEquivalenceKey(a.pick) === getRiskEquivalenceKey(b.pick)) return true;
-    const famA = getSameMatchRiskFamily(a);
-    const famB = getSameMatchRiskFamily(b);
-    if (famA === famB) return true;
-    // Portería a cero correlaciona fuertemente con resultado/hándicap del partido
-    if (
-      ((a.pick === 'CleanSheet_Home' || a.pick === 'CleanSheet_Away') && famB === 'RESULTADO') ||
-      ((b.pick === 'CleanSheet_Home' || b.pick === 'CleanSheet_Away') && famA === 'RESULTADO')
-    ) {
-      return true;
-    }
-    return false;
-  };
-
-  // Top 2:
-  // 1) Conservar siempre el pick válido verde de mayor prioridad.
-  // 2) Para el segundo, priorizar otro partido válido que pase los filtros.
-  // 3) Solo repetir partido si el mercado es realmente distinto y no correlacionado.
-  // 4) Si no existe otro pick válido compatible, enviar solo uno.
+  // Top 2: máximo 1 pick por partido.
+  // 1) Conservar el pick válido verde de mayor prioridad.
+  // 2) Para el segundo, buscar únicamente otro partido distinto que pase los filtros.
+  // 3) Si no existe otro partido válido, enviar solo uno.
   const topPicks: typeof greenCandidates = [];
 
   if (greenCandidates.length > 0) {
@@ -1020,15 +1000,6 @@ export async function sendTop2UpcomingToTelegram(params: {
 
     if (otherMatchPick) {
       topPicks.push(otherMatchPick);
-    } else {
-      const sameMatchDistinctPick = greenCandidates.find(
-        (candidate) =>
-          candidate.match.id === firstPick.match.id &&
-          !areSameMatchPicksCorrelated(firstPick.signal, candidate.signal)
-      );
-      if (sameMatchDistinctPick) {
-        topPicks.push(sameMatchDistinctPick);
-      }
     }
   }
 

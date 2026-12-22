@@ -41,8 +41,13 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showConfirmReset, setShowConfirmReset] = useState<boolean>(false);
 
-  // Filter evaluated matches
-  const filteredMatches = evaluatedMatches.filter((m) => {
+  const preMatchMatches = evaluatedMatches.filter(
+    (m) => m.predictionSource === 'pre_match_snapshot'
+  );
+  const excludedReconstructedCount = evaluatedMatches.length - preMatchMatches.length;
+
+  // Filter evaluated matches (solo predicciones guardadas antes del partido)
+  const filteredMatches = preMatchMatches.filter((m) => {
     if (outcomeFilter !== 'ALL' && m.status !== outcomeFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -59,7 +64,7 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
     const data = {
       exportedAt: new Date().toISOString(),
       modelVersion,
-      evaluatedMatches,
+      evaluatedMatches: preMatchMatches,
       auditLogs,
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -73,8 +78,8 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
 
   const exportCSV = () => {
     const headers = 'ID,Partido,Liga,Fecha,Seleccion,Cuota,ProbModelo,EdgePct,ResultadoReal,Estado,BrierScore,Beneficio\n';
-    const rows = evaluatedMatches.map((m) =>
-      `"${m.id}","${m.matchName}","${m.leagueName}","${m.date}","${m.selectionName}",${m.odds},${m.modelProb},${m.edgePct},"${m.actualScore}","${m.status}",${m.brierScore},${m.profitOrLoss}`
+    const rows = preMatchMatches.map((m) =>
+      `"${m.id}","${m.matchName}","${m.leagueName}","${m.date}","${m.selectionName}",${m.odds ?? ''},${m.modelProb},${m.edgePct ?? ''},"${m.actualScore}","${m.status}",${m.brierScore},${m.profitOrLoss ?? ''}`
     ).join('\n');
 
     const blob = new Blob([headers + rows], { type: 'text/csv' });
@@ -86,9 +91,11 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const avgCLV = evaluatedMatches.length > 0
-    ? evaluatedMatches.reduce((acc, curr) => acc + (curr.clvPct ?? 4.2), 0) / evaluatedMatches.length
-    : 4.4;
+  const clvRecords = preMatchMatches.filter((m) => typeof m.clvPct === 'number' && Number.isFinite(m.clvPct));
+  const avgCLV =
+    clvRecords.length > 0
+      ? clvRecords.reduce((acc, curr) => acc + (curr.clvPct as number), 0) / clvRecords.length
+      : null;
 
   return (
     <div className="space-y-4 text-xs text-slate-200">
@@ -145,16 +152,24 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
         </div>
 
         <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/50">
-          <div className="text-slate-400 text-[11px]">Partidos Evaluados</div>
-          <div className="text-lg font-mono font-bold text-slate-100 mt-1">{evaluatedMatches.length}</div>
-          <div className="text-[10px] text-slate-500 mt-0.5">Historial acumulado</div>
+          <div className="text-slate-400 text-[11px]">Partidos Pre-Partido</div>
+          <div className="text-lg font-mono font-bold text-slate-100 mt-1">{preMatchMatches.length}</div>
+          <div className="text-[10px] text-slate-500 mt-0.5">
+            {excludedReconstructedCount > 0
+              ? `${excludedReconstructedCount} reconstruidos excluidos`
+              : 'Guardados antes del inicio'}
+          </div>
         </div>
 
-        {/* Idea 1: Cumulative CLV */}
+        {/* CLV observado real */}
         <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/50">
           <div className="text-slate-400 text-[11px]">CLV Medio vs Cierre</div>
-          <div className="text-lg font-mono font-bold text-emerald-400 mt-1">+{avgCLV.toFixed(1)}%</div>
-          <div className="text-[10px] text-emerald-500/80 mt-0.5">Batiendo línea de cierre</div>
+          <div className="text-lg font-mono font-bold text-emerald-400 mt-1">
+            {avgCLV !== null ? `${avgCLV >= 0 ? '+' : ''}${avgCLV.toFixed(1)}%` : 'N/D'}
+          </div>
+          <div className="text-[10px] text-slate-500 mt-0.5">
+            {avgCLV !== null ? `${clvRecords.length} con cuota de cierre` : 'Sin cuotas de cierre'}
+          </div>
         </div>
 
         <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/50">
@@ -266,48 +281,62 @@ export const HistoryMemoryTab: React.FC<HistoryMemoryTabProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-mono">
-                    {filteredMatches.map((m) => (
-                      <tr key={m.id} className="hover:bg-slate-800/30">
-                        <td className="py-2.5 px-3 font-sans">
-                          <div className="font-semibold text-slate-200">{m.matchName}</div>
-                          <div className="text-[10px] text-slate-500">
-                            {m.leagueName} • Mod: {m.modelVersion}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 font-sans">
-                          <div className="font-semibold text-white">{m.selectionName}</div>
-                          <div className="text-[10px] text-slate-500 font-mono">
-                            Edge: +{m.edgePct.toFixed(1)}%
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-200">{m.odds.toFixed(2)}</td>
-                        <td className="py-2.5 px-3 text-center text-slate-300">
-                          {(m.modelProb * 100).toFixed(0)}%
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-bold text-white">
-                          {m.actualScore}
-                        </td>
-                        <td className="py-2.5 px-3 text-center font-sans">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              m.status === 'acertado'
-                                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                                : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                            }`}
-                          >
-                            {m.status.toUpperCase()}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-center text-slate-400">
-                          {m.brierScore.toFixed(3)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-bold">
-                          <span className={m.profitOrLoss >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                            {m.profitOrLoss >= 0 ? '+' : ''}{m.profitOrLoss.toFixed(1)} u.
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredMatches.map((m) => {
+                      const hasRealOdds = typeof m.odds === 'number' && Number.isFinite(m.odds) && m.odds > 1.01;
+                      const hasPnl = hasRealOdds && typeof m.profitOrLoss === 'number';
+                      return (
+                        <tr key={m.id} className="hover:bg-slate-800/30">
+                          <td className="py-2.5 px-3 font-sans">
+                            <div className="font-semibold text-slate-200">{m.matchName}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {m.leagueName} • Mod: {m.modelVersion}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-sans">
+                            <div className="font-semibold text-white">{m.selectionName}</div>
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              {hasRealOdds && typeof m.edgePct === 'number'
+                                ? `Edge: ${m.edgePct >= 0 ? '+' : ''}${m.edgePct.toFixed(1)}%`
+                                : 'sin cuota'}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-slate-200">
+                            {hasRealOdds ? m.odds!.toFixed(2) : <span className="text-slate-500 font-normal">sin cuota</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-center text-slate-300">
+                            {(m.modelProb * 100).toFixed(0)}%
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-bold text-white">
+                            {m.actualScore}
+                          </td>
+                          <td className="py-2.5 px-3 text-center font-sans">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                m.status === 'acertado'
+                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                  : m.status === 'anulado'
+                                  ? 'bg-slate-700/40 text-slate-300 border border-slate-600/40'
+                                  : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                              }`}
+                            >
+                              {m.status.toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-center text-slate-400">
+                            {m.brierScore.toFixed(3)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold">
+                            {hasPnl ? (
+                              <span className={m.profitOrLoss! >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                {m.profitOrLoss! >= 0 ? '+' : ''}{m.profitOrLoss!.toFixed(1)} u.
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 font-normal">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

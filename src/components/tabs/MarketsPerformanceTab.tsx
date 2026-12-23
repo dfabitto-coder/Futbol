@@ -22,6 +22,11 @@ import {
 } from '../../types/football';
 import { useCurrency } from '../../context/CurrencyContext';
 import {
+  doesEvaluatedRecordPassGlobalFilters,
+  useFilterContext,
+} from '../../context/FilterContext';
+import {
+  deduplicateEvaluatedMatches,
   formatMatchWinnerSummary,
   reconcileEvaluatedMatch,
 } from '../../services/api';
@@ -57,6 +62,8 @@ export const MarketsPerformanceTab: React.FC<MarketsPerformanceTabProps> = ({
   matches,
 }) => {
   const { currency, formatCurrency } = useCurrency();
+  const filterCtx = useFilterContext();
+  const activeProfile = filterCtx?.activeProfile;
   const [viewMode, setViewMode] = useState<'RANKING' | 'BY_MATCH'>('RANKING');
   const [sortBy, setSortBy] = useState<'HIT_RATE' | 'WON_COUNT' | 'PNL'>('HIT_RATE');
   const [engineFilter, setEngineFilter] = useState<'ALL' | StatisticalEngineType>('ALL');
@@ -68,12 +75,15 @@ export const MarketsPerformanceTab: React.FC<MarketsPerformanceTabProps> = ({
     [matches]
   );
 
-  // Reconcile all evaluated matches and ensure all 15 markets per match are evaluated
+  // Reconcile only pre-match, non-simulated predictions passing global filters (same as Historial)
   const reconciledMatches = useMemo(() => {
-    return evaluatedMatches.map((rec) =>
-      reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), currency)
+    return deduplicateEvaluatedMatches(
+      evaluatedMatches
+        .filter((rec) => rec.predictionSource === 'pre_match_snapshot' && !rec.isSimulatedOdds)
+        .map((rec) => reconcileEvaluatedMatch(rec, matchById.get(rec.matchId), currency))
+        .filter((rec) => doesEvaluatedRecordPassGlobalFilters(rec, undefined, activeProfile))
     );
-  }, [evaluatedMatches, matchById, currency]);
+  }, [evaluatedMatches, matchById, currency, activeProfile]);
 
   // Aggregate accuracy across all 15 markets of every evaluated match
   const aggregatedMarkets = useMemo(() => {

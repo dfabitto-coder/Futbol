@@ -1046,9 +1046,13 @@ export async function fetchMatchesDirectlyFromEspn(
         );
         
         const rawEvents: any[] = [];
+        let calendar: string[] = [];
         if (sbRes.ok) {
           const sbData = await sbRes.json();
           rawEvents.push(...(sbData.events || []));
+          if (Array.isArray(sbData.leagues?.[0]?.calendar)) {
+            calendar = sbData.leagues[0].calendar;
+          }
         }
 
         // 2. 🚨 NUEVO: Descargar partidos de AYER explícitamente
@@ -1067,28 +1071,55 @@ export async function fetchMatchesDirectlyFromEspn(
         const countUpcoming = (evs: any[]) =>
           evs.filter((ev: any) => !isEspnEventFinished(ev) && !isEspnEventLive(ev)).length;
 
-        const refDateStr = rawEvents[0]?.date;
-        
-        // 3. Lógica original para buscar partidos futuros si faltan
-        if (refDateStr && countUpcoming(rawEvents) < 4) {
-          const baseDate = new Date(refDateStr);
-          if (!isNaN(baseDate.getTime())) {
-            for (const dayOffset of [1, 2]) {
-              if (countUpcoming(rawEvents) >= 6) break;
-              const nextDt = new Date(baseDate.getTime() + dayOffset * 86400 * 1000);
-              const ymd =
-                nextDt.getUTCFullYear().toString() +
-                String(nextDt.getUTCMonth() + 1).padStart(2, '0') +
-                String(nextDt.getUTCDate()).padStart(2, '0');
-              try {
-                const nextRes = await fetch(
-                  `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
-                );
-                if (nextRes.ok) {
-                  const nextData = await nextRes.json();
-                  rawEvents.push(...(nextData.events || []));
-                }
-              } catch (err) {}
+        const toYmd = (dt: Date) =>
+          dt.getUTCFullYear().toString() +
+          String(dt.getUTCMonth() + 1).padStart(2, '0') +
+          String(dt.getUTCDate()).padStart(2, '0');
+
+        const todayYmd = toYmd(today);
+        const upcomingCalendarDates = calendar
+          .map((d: string) => new Date(d))
+          .filter((dt: Date) => !isNaN(dt.getTime()) && toYmd(dt) >= todayYmd)
+          .sort((a: Date, b: Date) => a.getTime() - b.getTime())
+          .slice(0, 2);
+
+        // 3. Buscar próximas fechas reales del calendario ESPN si faltan partidos futuros
+        if (countUpcoming(rawEvents) < 4 && upcomingCalendarDates.length > 0) {
+          const fetchedYmds = new Set<string>();
+          for (const nextDt of upcomingCalendarDates) {
+            if (countUpcoming(rawEvents) >= 6) break;
+            const ymd = toYmd(nextDt);
+            if (fetchedYmds.has(ymd)) continue;
+            fetchedYmds.add(ymd);
+            try {
+              const nextRes = await fetch(
+                `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
+              );
+              if (nextRes.ok) {
+                const nextData = await nextRes.json();
+                rawEvents.push(...(nextData.events || []));
+              }
+            } catch (err) {}
+          }
+        } else {
+          const refDateStr = rawEvents[0]?.date;
+          if (refDateStr && countUpcoming(rawEvents) < 4) {
+            const baseDate = new Date(refDateStr);
+            if (!isNaN(baseDate.getTime())) {
+              for (const dayOffset of [1, 2]) {
+                if (countUpcoming(rawEvents) >= 6) break;
+                const nextDt = new Date(baseDate.getTime() + dayOffset * 86400 * 1000);
+                const ymd = toYmd(nextDt);
+                try {
+                  const nextRes = await fetch(
+                    `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
+                  );
+                  if (nextRes.ok) {
+                    const nextData = await nextRes.json();
+                    rawEvents.push(...(nextData.events || []));
+                  }
+                } catch (err) {}
+              }
             }
           }
         }

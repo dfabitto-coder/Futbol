@@ -188,11 +188,6 @@ export const MatchesTab: React.FC<MatchesTabProps> = ({
       return false;
     }
 
-    const hasQualifyingSignal = (m.prediction.allSignals || []).some(
-      (s) => isCompatibleMultiEngineMarket(s.pick) && doesSignalPassGlobalFilters(s, m, activeProfile)
-    );
-    if (!hasQualifyingSignal) return false;
-
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       return (

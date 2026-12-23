@@ -1001,33 +1001,79 @@ app.get('/api/matches', async (req, res) => {
           const sbData = await sbRes.json();
 
           const rawEvents: any[] = [...(sbData.events || [])];
+          const seenIds = new Set<string>(rawEvents.map((ev: any) => String(ev?.id || '')));
 
           const countUpcoming = (evs: any[]) =>
             evs.filter((ev: any) => !isEspnEventFinishedServer(ev) && !isEspnEventLiveServer(ev)).length;
 
-          const refDateStr = sbData.events?.[0]?.date || sbData.day?.date;
-          if (refDateStr && countUpcoming(rawEvents) < 4) {
-            const baseDate = new Date(refDateStr);
-            if (!isNaN(baseDate.getTime())) {
-              for (const dayOffset of [1, 2]) {
-                if (countUpcoming(rawEvents) >= 6) break;
-                const nextDt = new Date(baseDate.getTime() + dayOffset * 86400 * 1000);
-                const ymd =
-                  nextDt.getUTCFullYear().toString() +
-                  String(nextDt.getUTCMonth() + 1).padStart(2, '0') +
-                  String(nextDt.getUTCDate()).padStart(2, '0');
-                try {
-                  const nextRes = await fetch(
-                    `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
-                  );
-                  if (nextRes.ok) {
-                    const nextData = await nextRes.json();
-                    if (Array.isArray(nextData.events)) {
-                      rawEvents.push(...nextData.events);
-                    }
+          const toYmd = (dt: Date) =>
+            dt.getUTCFullYear().toString() +
+            String(dt.getUTCMonth() + 1).padStart(2, '0') +
+            String(dt.getUTCDate()).padStart(2, '0');
+
+          const pushUniqueEvents = (events: any[]) => {
+            for (const ev of events) {
+              const id = String(ev?.id || '');
+              if (id && !seenIds.has(id)) {
+                seenIds.add(id);
+                rawEvents.push(ev);
+              }
+            }
+          };
+
+          const calendar: string[] = Array.isArray(sbData.leagues?.[0]?.calendar)
+            ? sbData.leagues[0].calendar
+            : [];
+          const todayYmd = toYmd(new Date());
+          const upcomingCalendarDates = calendar
+            .map((d: string) => new Date(d))
+            .filter((dt: Date) => !isNaN(dt.getTime()) && toYmd(dt) >= todayYmd)
+            .sort((a: Date, b: Date) => a.getTime() - b.getTime())
+            .slice(0, 2);
+
+          if (countUpcoming(rawEvents) < 4 && upcomingCalendarDates.length > 0) {
+            const fetchedYmds = new Set<string>();
+            for (const nextDt of upcomingCalendarDates) {
+              if (countUpcoming(rawEvents) >= 6) break;
+              const ymd = toYmd(nextDt);
+              if (fetchedYmds.has(ymd)) continue;
+              fetchedYmds.add(ymd);
+              try {
+                const nextRes = await fetch(
+                  `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
+                );
+                if (nextRes.ok) {
+                  const nextData = await nextRes.json();
+                  if (Array.isArray(nextData.events)) {
+                    pushUniqueEvents(nextData.events);
                   }
-                } catch {
-                  // ignore optional next-day fetch error
+                }
+              } catch {
+                // ignore optional calendar date fetch error
+              }
+            }
+          } else {
+            const refDateStr = sbData.events?.[0]?.date || sbData.day?.date;
+            if (refDateStr && countUpcoming(rawEvents) < 4) {
+              const baseDate = new Date(refDateStr);
+              if (!isNaN(baseDate.getTime())) {
+                for (const dayOffset of [1, 2]) {
+                  if (countUpcoming(rawEvents) >= 6) break;
+                  const nextDt = new Date(baseDate.getTime() + dayOffset * 86400 * 1000);
+                  const ymd = toYmd(nextDt);
+                  try {
+                    const nextRes = await fetch(
+                      `https://site.api.espn.com/apis/site/v2/sports/soccer/${espnSlug}/scoreboard?dates=${ymd}`
+                    );
+                    if (nextRes.ok) {
+                      const nextData = await nextRes.json();
+                      if (Array.isArray(nextData.events)) {
+                        pushUniqueEvents(nextData.events);
+                      }
+                    }
+                  } catch {
+                    // ignore optional next-day fetch error
+                  }
                 }
               }
             }

@@ -242,14 +242,15 @@ async function runCloudCron() {
   if (process.env.TELEGRAM_BOT_TOKEN) config.telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
   if (process.env.TELEGRAM_CHAT_ID) config.telegramChatId = process.env.TELEGRAM_CHAT_ID;
 
-  // 🚨 FILTRO MOVIDO AQUÍ: Revisa la hora ANTES de hacer peticiones y gastar créditos
+  // Verifica si corresponde enviar Telegram/consultar The Odds API; la auditoría y snapshots ESPN corren igual.
   const check = evaluateSmartQuotaSchedule(config, 45, new Date());
-  if (!check.shouldTrigger && !forceSend) {
-    console.log(`[Filtro Inteligente] ${check.reason}`);
-    process.exit(0); // Se apaga inmediatamente sin gastar API ni ESPN
-  }
+  const shouldSend = check.shouldTrigger || forceSend;
   const slotLabel = check.matchedSlot || `${check.localTimeInfo.timeHHMM} (Forzado)`;
-  console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
+  if (shouldSend) {
+    console.log(`[Despertador Activo] Coincidencia: ${slotLabel}. Analizando picks...`);
+  } else {
+    console.log(`[Modo Auditoría] ${check.reason} — Solo ESPN (sin The Odds API ni envío a Telegram).`);
+  }
 
   // 2. Leer datos del usuario
   let activeProfile: SearchProfile = config.activeProfile || DEFAULT_CRON_PROFILE;
@@ -294,7 +295,7 @@ async function runCloudCron() {
   };
 
   // 3. BUSCAR PARTIDOS, HIDRATAR DATOS REALES PRE-PARTIDO (ESPN SUMMARY), CUOTAS Y ENRIQUECER
-  const oddsApiKey = process.env.ODDS_API_KEY || config.oddsApiKey || '';
+  const oddsApiKey = shouldSend ? process.env.ODDS_API_KEY || config.oddsApiKey || '' : '';
   let rawMatches = await fetchMatchesDirectlyFromEspn('all', oddsApiKey);
   rawMatches = await hydrateUpcomingMatchesWithEspnSummary(rawMatches, activeProfile.selectedLeagues);
   if (oddsApiKey) {
@@ -1015,6 +1016,11 @@ async function runCloudCron() {
     userData.candidateWeights = candidateWeights;
     userData.challengerValidation = validationState;
     await redis.set(USER_DATA_KEY, JSON.stringify(userData));
+  }
+
+  if (!shouldSend) {
+    console.log('[Modo Auditoría] Snapshots, Challenger e historial actualizados sin envío ni gasto de The Odds API.');
+    process.exit(0);
   }
 
   // Si hubo promoción de pesos en este ciclo, re-enriquecer antes de elegir los picks de Telegram
